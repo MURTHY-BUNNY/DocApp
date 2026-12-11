@@ -1,22 +1,132 @@
+import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Star, MapPin, Award, CalendarCheck, Clock, BadgeCheck } from 'lucide-react';
-import { doctors, timeSlots } from '../data/doctors';
+import { Award, Clock3, Languages, MapPin } from 'lucide-react';
+import DoctorImage from '../components/DoctorImage';
+import { EmptyState } from '../components/PortalUI';
+import { getDoctorProfile } from '../services/doctorService';
+
+function availabilityText(slot) {
+  return `${slot.dayOfWeek}: ${slot.startTime}–${slot.endTime}`;
+}
 
 export default function DoctorProfile() {
   const { id } = useParams();
-  const doctor = doctors.find(d => d.id === Number(id));
-  if (!doctor) return <main className="container not-found"><h1>Doctor not found</h1><Link className="btn btn-primary" to="/doctors">Back to doctors</Link></main>;
+  const [retry, setRetry] = useState(0);
+  const [profileState, setProfileState] = useState({ requestKey: '', doctor: null, error: null });
+  const requestKey = `${id}|${retry}`;
+  const profileResult = profileState.requestKey === requestKey ? profileState : null;
+  const doctor = profileResult?.doctor || null;
+  const error = profileResult?.error || null;
+  const loading = profileResult === null;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getDoctorProfile(id, controller.signal)
+      .then(profile => {
+        setProfileState({ requestKey, doctor: profile, error: null });
+      })
+      .catch(requestError => {
+        if (!controller.signal.aborted) {
+          setProfileState({ requestKey, doctor: null, error: requestError });
+        }
+      });
+    return () => controller.abort();
+  }, [requestKey, id]);
+
+  if (loading) {
+    return <main className="container not-found"><p role="status">Loading doctor profile…</p></main>;
+  }
+
+  if (error?.status === 404) {
+    return (
+      <main className="container not-found">
+        <EmptyState
+          title="Doctor profile not found"
+          description="This doctor may no longer be listed in the public directory."
+          action={<Link className="btn btn-primary" to="/doctors">Back to doctors</Link>}
+        />
+      </main>
+    );
+  }
+
+  if (error) {
+    return (
+      <main className="container not-found">
+        <EmptyState
+          title="Could not load this doctor profile"
+          description={error.message}
+          action={(
+            <button className="btn btn-primary" type="button" onClick={() => setRetry(value => value + 1)}>
+              Try again
+            </button>
+          )}
+        />
+      </main>
+    );
+  }
+
+  if (!doctor) return null;
+
   return (
     <main className="page profile-page">
       <div className="container">
-        <div className="breadcrumb"><Link to="/doctors">Doctors</Link><span>/</span><strong>{doctor.name}</strong></div>
+        <div className="breadcrumb">
+          <Link to="/doctors">Doctors</Link>
+          <span>/</span>
+          <strong>{doctor.fullName}</strong>
+        </div>
         <div className="profile-grid">
           <section className="profile-main">
-            <div className="profile-hero"><img src={doctor.image} alt={doctor.name} /><div><span className="profile-specialty">{doctor.specialization}</span><h1>{doctor.name}</h1><p className="profile-qualification"><BadgeCheck size={17} /> {doctor.qualification}</p><div className="profile-rating"><Star size={17} fill="currentColor" /> <strong>{doctor.rating}</strong><span>({doctor.reviews} reviews)</span></div><div className="profile-meta"><span><Award size={17} /> {doctor.experience} years experience</span><span><MapPin size={17} /> {doctor.location}</span></div></div></div>
-            <div className="profile-section"><h2>About</h2><p>{doctor.bio}</p></div>
-            <div className="profile-section"><h2>Consultation information</h2><div className="consult-grid"><div><Clock /><strong>{doctor.consultation}</strong><span>Consultation fee</span></div><div><CalendarCheck /><strong>Mon–Sat</strong><span>Available days</span></div><div><MapPin /><strong>In-person</strong><span>Visit mode</span></div></div></div>
+            <div className="profile-hero">
+              <DoctorImage src={doctor.profileImage} alt={`${doctor.fullName} profile`} />
+              <div>
+                <span className="profile-specialty">{doctor.specialization}</span>
+                <h1>{doctor.fullName}</h1>
+                <p className="profile-qualification"><Award size={17} /> {doctor.qualifications}</p>
+                <div className="profile-meta">
+                  <span><Clock3 size={17} /> {doctor.experience} years of experience</span>
+                  {doctor.clinicAddress && <span><MapPin size={17} /> {doctor.clinicAddress}</span>}
+                </div>
+              </div>
+            </div>
+            <div className="profile-section">
+              <h2>About</h2>
+              <p>{doctor.about || 'No profile description has been provided.'}</p>
+            </div>
+            <div className="profile-section">
+              <h2>Consultation details</h2>
+              <div className="consult-grid">
+                <div>
+                  <strong>{doctor.consultationFee}</strong>
+                  <span>Consultation fee as listed by the doctor</span>
+                </div>
+                {doctor.consultationType && (
+                  <div>
+                    <strong>{doctor.consultationType}</strong>
+                    <span>Consultation type</span>
+                  </div>
+                )}
+                {doctor.languages.length > 0 && (
+                  <div>
+                    <Languages />
+                    <strong>{doctor.languages.join(', ')}</strong>
+                    <span>Languages</span>
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="profile-section">
+              <h2>Availability</h2>
+              {doctor.availability.length > 0
+                ? <ul className="doctor-availability-list">{doctor.availability.map((slot, index) => <li key={`${slot.dayOfWeek}-${slot.startTime}-${index}`}>{availabilityText(slot)}</li>)}</ul>
+                : <p>No availability information has been provided.</p>}
+            </div>
           </section>
-          <aside className="booking-card"><h2>Book an appointment</h2><p>Choose a convenient time</p><div className="mini-slots">{timeSlots.slice(0, 6).map(slot => <span key={slot}>{slot}</span>)}</div><Link className="btn btn-primary btn-full" to={`/book/${doctor.id}`}>Book Appointment</Link></aside>
+          <aside className="booking-card">
+            <h2>Appointments</h2>
+            <p>Request an appointment with this approved doctor.</p>
+            <Link className="btn btn-primary btn-full" to={`/book/${doctor.id}`}>Request appointment</Link>
+          </aside>
         </div>
       </div>
     </main>
