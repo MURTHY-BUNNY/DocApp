@@ -15,7 +15,7 @@ export const verifyPatientOtpValidation = [
   body('testOtp')
     .optional()
     .isString()
-    .matches(/^\d{6}$/)
+    .matches(/^\d{4}$/)
     .withMessage('The development test OTP is invalid.'),
   body().custom((_value, { req }) => {
     const bodyData = req.body || {};

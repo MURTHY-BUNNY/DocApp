@@ -13,7 +13,7 @@ export const OTP_MAX_RESENDS = 3;
 export const OTP_MAX_VERIFICATION_ATTEMPTS = 5;
 
 const OTP_CONFIGURATION_ERROR = 'Patient OTP verification is not configured. Contact DocCare support.';
-const DEVELOPMENT_TEST_OTP = '123456';
+const DEVELOPMENT_TEST_OTP = '1234';
 
 export function isDevelopmentTestOtpEnabled() {
   return process.env.NODE_ENV === 'development'

@@ -390,8 +390,8 @@ export function Signup() {
       setNotice({ type: 'error', message: 'This OTP has expired. Restart registration to request a new code.' });
       return;
     }
-    if (!/^\d{6}$/.test(otp)) {
-      setErrors({ otp: 'Enter the six-digit verification code.' });
+    if (!/^\d{4}$/.test(otp)) {
+      setErrors({ otp: 'Enter the four-digit verification code.' });
       return;
     }
     if (otpStatus !== 'sent') {
@@ -465,10 +465,10 @@ export function Signup() {
           <p className="otp-description">
             {otpChallenge.otpMode === 'development-test'
               ? 'Enter the server-configured test code. This mode is limited to the designated development account.'
-              : 'Enter the six-digit verification code sent to your mobile number to complete registration.'}
+              : 'Enter the four-digit verification code sent to your mobile number to complete registration.'}
           </p>
           <label className="form-field auth-field" htmlFor="signup-otp">
-            <span>6-digit code</span>
+            <span>4-digit code</span>
             <input
               className="auth-control otp-input"
               id="signup-otp"
@@ -476,9 +476,11 @@ export function Signup() {
               type="text"
               inputMode="numeric"
               autoComplete="one-time-code"
-              maxLength={6}
+              maxLength={4}
+              pattern="[0-9]{4}"
+              required
               value={otp}
-              onChange={event => { setOtp(event.target.value.replace(/\D/g, '').slice(0, 6)); setErrors({}); }}
+              onChange={event => { setOtp(event.target.value.replace(/\D/g, '').slice(0, 4)); setErrors({}); }}
               aria-invalid={Boolean(errors.otp)}
               aria-describedby={errors.otp ? 'signup-otp-error' : undefined}
             />
@@ -723,8 +725,8 @@ export function Login() {
       setNotice({ type: 'error', message: 'This OTP has expired. Request a new code to continue.' });
       return;
     }
-    if (!/^\d{6}$/.test(otp)) {
-      setErrors({ otp: 'Enter the six-digit code sent to your mobile number.' });
+    if (!/^\d{4}$/.test(otp)) {
+      setErrors({ otp: 'Enter the four-digit code sent to your mobile number.' });
       return;
     }
     if (otpStatus !== 'sent') {
@@ -798,10 +800,10 @@ export function Login() {
             <p className="otp-description">
               {otpChallenge.otpMode === 'development-test'
                 ? 'Enter the server-configured test code. This mode is limited to the designated development account.'
-                : 'Enter the six-digit verification code sent to your mobile number.'}
+                : 'Enter the four-digit verification code sent to your mobile number.'}
             </p>
             <label className="form-field auth-field" htmlFor="auth-otp">
-              <span>6-digit code</span>
+              <span>4-digit code</span>
               <input
                 className="auth-control otp-input"
                 id="auth-otp"
@@ -809,9 +811,11 @@ export function Login() {
                 type="text"
                 inputMode="numeric"
                 autoComplete="one-time-code"
-                maxLength={6}
+                maxLength={4}
+                pattern="[0-9]{4}"
+                required
                 value={otp}
-                onChange={event => { setOtp(event.target.value.replace(/\D/g, '').slice(0, 6)); setErrors({}); }}
+                onChange={event => { setOtp(event.target.value.replace(/\D/g, '').slice(0, 4)); setErrors({}); }}
                 aria-invalid={Boolean(errors.otp)}
                 aria-describedby={errors.otp ? 'auth-otp-error' : undefined}
               />

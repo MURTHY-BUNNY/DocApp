@@ -286,7 +286,7 @@ test('development signup OTP is denied in production', async () => {
     process.env.NODE_ENV = 'production';
     const result = await postSignupOtp({
       challengeId: started.body.challengeId,
-      testOtp: '123456',
+      testOtp: '1234',
     });
     assert.equal(result.status, 403);
     assert.equal(result.body.code, 'DEV_OTP_DISABLED');
@@ -325,7 +325,7 @@ test('patient signup OTP verification enforces the attempt limit', async () => {
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const result = await postSignupOtp({
         challengeId: started.body.challengeId,
-        testOtp: '000000',
+        testOtp: '0000',
       });
       assert.equal(result.status, 401);
       assert.equal(result.body.code, 'OTP_INVALID');
@@ -334,7 +334,7 @@ test('patient signup OTP verification enforces the attempt limit', async () => {
 
     const exhausted = await postSignupOtp({
       challengeId: started.body.challengeId,
-      testOtp: '000000',
+      testOtp: '0000',
     });
     assert.equal(exhausted.status, 429);
     assert.equal(exhausted.body.code, 'OTP_ATTEMPTS_EXCEEDED');

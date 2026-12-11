@@ -397,7 +397,7 @@ test('development test OTP works only for the designated patient account', async
     assert.equal(typeof ordinaryLogin.body.widget, 'object');
     const ordinaryVerification = await postOtp({
       challengeId: ordinaryLogin.body.challengeId,
-      testOtp: '123456',
+      testOtp: '1234',
     });
     assert.equal(ordinaryVerification.status, 400);
     assert.equal(ordinaryVerification.body.code, 'OTP_REQUEST_INVALID');
@@ -410,11 +410,11 @@ test('development test OTP works only for the designated patient account', async
     assert.equal(testLogin.status, 200);
     assert.equal(testLogin.body.otpMode, 'development-test');
     assert.equal(testLogin.body.widget, undefined);
-    assert.doesNotMatch(JSON.stringify(testLogin.body), /123456/);
+    assert.doesNotMatch(JSON.stringify(testLogin.body), /1234/);
 
     const verified = await postOtp({
       challengeId: testLogin.body.challengeId,
-      testOtp: '123456',
+      testOtp: '1234',
     });
     assert.equal(verified.status, 200);
     assert.equal(verified.body.authenticated, true);
@@ -452,7 +452,7 @@ test('production rejects a development test OTP challenge even when the flag is 
     process.env.NODE_ENV = 'production';
     const result = await postOtp({
       challengeId: login.body.challengeId,
-      testOtp: '123456',
+      testOtp: '1234',
     });
     assert.equal(result.status, 403);
     assert.equal(result.body.code, 'DEV_OTP_DISABLED');
@@ -521,6 +521,23 @@ test('verified mobile matching normalizes formatting but rejects another patient
 });
 
 test('patient OTP endpoints validate requests before provider verification', async () => {
+  for (const testOtp of ['123', '12345', '12a4']) {
+    const invalidTestOtp = await postOtp({
+      challengeId: 'A'.repeat(43),
+      testOtp,
+    });
+    assert.equal(invalidTestOtp.status, 400);
+    assert.equal(invalidTestOtp.body.code, 'OTP_REQUEST_INVALID');
+    assert.equal(invalidTestOtp.cookie, null);
+  }
+
+  const fourDigitTestOtp = await postOtp({
+    challengeId: 'A'.repeat(43),
+    testOtp: '1234',
+  });
+  assert.equal(fourDigitTestOtp.status, 410);
+  assert.equal(fourDigitTestOtp.body.code, 'OTP_EXPIRED');
+
   const invalidVerification = await postOtp({
     challengeId: 'invalid',
     accessToken: '',
