@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowLeft, CalendarDays, CheckCircle2, Eye, EyeOff, LockKeyhole, ShieldCheck } from 'lucide-react';
 import RoleSelection from '../components/RoleSelection';
@@ -234,9 +234,17 @@ export function Signup() {
   const [otpStatus, setOtpStatus] = useState('idle');
   const [secondsRemaining, setSecondsRemaining] = useState(0);
   const [resendRemaining, setResendRemaining] = useState(0);
+  const signupRequestLockRef = useRef(false);
+  const signupResendLockRef = useRef(false);
+  const signupVerificationLockRef = useRef(false);
+  const signupCompletionLockRef = useRef(false);
+  const signupInitialSendRef = useRef(null);
+  const signupResendAvailableAtRef = useRef(0);
   const navigate = useNavigate();
 
   const finalizePatientSignup = useCallback(async verification => {
+    if (signupCompletionLockRef.current) return;
+    signupCompletionLockRef.current = true;
     setSubmitting(true);
     setNotice(null);
     try {
@@ -247,21 +255,29 @@ export function Signup() {
       setOtpStatus(verification.testOtp ? 'sent' : 'error');
       setNotice({ type: 'error', message: error.message });
     } finally {
+      signupCompletionLockRef.current = false;
+      signupVerificationLockRef.current = false;
       setSubmitting(false);
     }
   }, [navigate]);
 
   const completePatientSignup = useCallback(async (providerResponse, challengeId) => {
+    if (signupCompletionLockRef.current) return;
     const providerToken = providerResponse?.type === 'success' && typeof providerResponse.message === 'string'
       ? providerResponse.message
       : null;
     if (!providerToken) {
+      signupVerificationLockRef.current = false;
       setSubmitting(false);
       setOtpStatus('error');
       setNotice({ type: 'error', message: 'MSG91 did not return a valid verification token.' });
       return;
     }
-    await finalizePatientSignup({ challengeId, accessToken: providerToken });
+    try {
+      await finalizePatientSignup({ challengeId, accessToken: providerToken });
+    } finally {
+      signupVerificationLockRef.current = false;
+    }
   }, [finalizePatientSignup]);
 
   useEffect(() => {
@@ -288,34 +304,39 @@ export function Signup() {
       setOtpStatus(otpSent && ['OTP_INVALID', 'OTP_RESEND_LIMIT', 'OTP_PROVIDER_ERROR'].includes(failure.code)
         ? 'sent'
         : 'error');
+      signupVerificationLockRef.current = false;
       setSubmitting(false);
       setNotice({ type: 'error', message: failure.message });
     };
 
-    initializeMsg91Widget({
-      ...otpChallenge.widget,
-      success: data => {
-        if (active) void completePatientSignup(data, otpChallenge.id);
-      },
-      failure: onWidgetFailure,
-    }).then(instanceId => {
-      widgetInstanceId = instanceId;
-      if (!active) {
-        destroyMsg91Widget(instanceId);
-        return;
-      }
-      return sendMsg91Otp(
-        otpChallenge.widget.identifier,
-        () => {
-          if (!active) return;
-          otpSent = true;
-          setOtpStatus('sent');
-          setNotice({ type: 'success', message: 'A verification code was sent to your mobile number.' });
+    queueMicrotask(() => {
+      if (!active || signupInitialSendRef.current === otpChallenge.id) return;
+      signupInitialSendRef.current = otpChallenge.id;
+      initializeMsg91Widget({
+        ...otpChallenge.widget,
+        success: data => {
+          if (active) void completePatientSignup(data, otpChallenge.id);
         },
-        onWidgetFailure,
-      );
-    }).catch(error => {
-      if (active) onWidgetFailure(error);
+        failure: onWidgetFailure,
+      }).then(instanceId => {
+        widgetInstanceId = instanceId;
+        if (!active) {
+          destroyMsg91Widget(instanceId);
+          return;
+        }
+        return sendMsg91Otp(
+          otpChallenge.widget.identifier,
+          () => {
+            if (!active) return;
+            otpSent = true;
+            setOtpStatus('sent');
+            setNotice({ type: 'success', message: 'A verification code was sent to your mobile number.' });
+          },
+          onWidgetFailure,
+        );
+      }).catch(error => {
+        if (active) onWidgetFailure(error);
+      });
     });
 
     return () => {
@@ -333,12 +354,13 @@ export function Signup() {
   const handleChange = event => updateForm(setForm, setErrors, event.target.name, event.target.value);
   const handleSubmit = async event => {
     event.preventDefault();
-    if (submitting || !role) return;
+    if (submitting || signupRequestLockRef.current || !role) return;
     const nextErrors = validateSignup(role, form);
     setErrors(nextErrors);
     setNotice(null);
     if (Object.keys(nextErrors).length) return;
 
+    signupRequestLockRef.current = true;
     setSubmitting(true);
     try {
       const registrationData = { ...form, role };
@@ -361,7 +383,9 @@ export function Signup() {
         });
         setOtpStatus(isDevelopmentTestMode ? 'sent' : 'sending');
         setSecondsRemaining(timerSeconds(response.expiresInSeconds, 300));
-        setResendRemaining(timerSeconds(response.resendAfterSeconds, 30, true));
+        const resendDelay = timerSeconds(response.resendAfterSeconds, 30, true);
+        signupResendAvailableAtRef.current = Date.now() + resendDelay * 1000;
+        setResendRemaining(resendDelay);
         setOtp('');
         setNotice({
           type: 'info',
@@ -381,11 +405,12 @@ export function Signup() {
       setNotice({ type: 'error', message: error.message });
     } finally {
       setSubmitting(false);
+      signupRequestLockRef.current = false;
     }
   };
   const handleVerifySignupOtp = async event => {
     event.preventDefault();
-    if (submitting || !otpChallenge) return;
+    if (submitting || signupVerificationLockRef.current || !otpChallenge) return;
     if (secondsRemaining <= 0) {
       setNotice({ type: 'error', message: 'This OTP has expired. Restart registration to request a new code.' });
       return;
@@ -403,23 +428,34 @@ export function Signup() {
       await finalizePatientSignup({ challengeId: otpChallenge.id, testOtp: otp });
       return;
     }
+    signupVerificationLockRef.current = true;
+    setSubmitting(true);
     try {
       await verifyMsg91Otp(otp);
     } catch (error) {
+      signupVerificationLockRef.current = false;
+      setSubmitting(false);
       const failure = classifyMsg91Error(error, 'sign up');
       setNotice({ type: 'error', message: failure.message });
       setOtpStatus(failure.code === 'OTP_INVALID' ? 'sent' : 'error');
     }
   };
   const handleResendSignupOtp = async () => {
-    if (submitting || !otpChallenge || resendRemaining > 0) return;
+    if (submitting
+      || signupResendLockRef.current
+      || !otpChallenge
+      || resendRemaining > 0
+      || Date.now() < signupResendAvailableAtRef.current) return;
+    signupResendLockRef.current = true;
     setSubmitting(true);
     setNotice(null);
     try {
       const response = await resendSignupOtp({ challengeId: otpChallenge.id });
       if (response.success === false) throw new Error(response.message || 'A new verification code could not be sent.');
       setSecondsRemaining(timerSeconds(response.expiresInSeconds, 300));
-      setResendRemaining(timerSeconds(response.resendAfterSeconds, 30, true));
+      const resendDelay = timerSeconds(response.resendAfterSeconds, 30, true);
+      signupResendAvailableAtRef.current = Date.now() + resendDelay * 1000;
+      setResendRemaining(resendDelay);
       setErrors({});
       setOtpStatus('sending');
       await retryMsg91Otp(
@@ -438,6 +474,7 @@ export function Signup() {
       setNotice({ type: 'error', message: error.message });
     } finally {
       setSubmitting(false);
+      signupResendLockRef.current = false;
     }
   };
 
@@ -455,7 +492,7 @@ export function Signup() {
 
       {role && (otpChallenge ? (
         <form className="auth-form otp-form" onSubmit={handleVerifySignupOtp} noValidate>
-          <button type="button" className="otp-back" onClick={() => { setOtpChallenge(null); setOtp(''); setOtpStatus('idle'); setNotice(null); }}>
+          <button type="button" className="otp-back" disabled={submitting} onClick={() => { setOtpChallenge(null); setOtp(''); setOtpStatus('idle'); setNotice(null); }}>
             <ArrowLeft size={16} /> Back to registration
           </button>
           <div className="auth-form-heading">
@@ -562,18 +599,27 @@ export function Login() {
   const [otpStatus, setOtpStatus] = useState('idle');
   const [secondsRemaining, setSecondsRemaining] = useState(0);
   const [resendRemaining, setResendRemaining] = useState(0);
+  const loginRequestLockRef = useRef(false);
+  const loginResendLockRef = useRef(false);
+  const loginVerificationLockRef = useRef(false);
+  const loginCompletionLockRef = useRef(false);
+  const loginInitialSendRef = useRef(null);
+  const loginResendAvailableAtRef = useRef(0);
   const navigate = useNavigate();
 
   const completePatientSignIn = useCallback(async (providerResponse, challengeId) => {
+    if (loginCompletionLockRef.current) return;
     const providerToken = providerResponse?.type === 'success' && typeof providerResponse.message === 'string'
       ? providerResponse.message
       : null;
     if (!providerToken) {
+      loginVerificationLockRef.current = false;
       setSubmitting(false);
       setNotice({ type: 'error', message: 'MSG91 did not return a valid verification token.' });
       return;
     }
 
+    loginCompletionLockRef.current = true;
     setSubmitting(true);
     setNotice(null);
     try {
@@ -583,6 +629,8 @@ export function Login() {
       setNotice({ type: 'error', message: error.message });
       setOtpStatus('error');
     } finally {
+      loginCompletionLockRef.current = false;
+      loginVerificationLockRef.current = false;
       setSubmitting(false);
     }
   }, [navigate]);
@@ -612,34 +660,39 @@ export function Login() {
       setOtpStatus(otpSent && ['OTP_INVALID', 'OTP_RESEND_LIMIT', 'OTP_PROVIDER_ERROR'].includes(failure.code)
         ? 'sent'
         : 'error');
+      loginVerificationLockRef.current = false;
       setSubmitting(false);
       setNotice({ type: 'error', message: failure.message });
     };
 
-    initializeMsg91Widget({
-      ...otpChallenge.widget,
-      success: data => {
-        if (active) void completePatientSignIn(data, otpChallenge.id);
-      },
-      failure: onWidgetFailure,
-    }).then(instanceId => {
-      widgetInstanceId = instanceId;
-      if (!active) {
-        destroyMsg91Widget(instanceId);
-        return;
-      }
-      return sendMsg91Otp(
-        otpChallenge.widget.identifier,
-        () => {
-          if (!active) return;
-          otpSent = true;
-          setOtpStatus('sent');
-          setNotice({ type: 'success', message: 'A verification code was sent to your registered mobile number.' });
+    queueMicrotask(() => {
+      if (!active || loginInitialSendRef.current === otpChallenge.id) return;
+      loginInitialSendRef.current = otpChallenge.id;
+      initializeMsg91Widget({
+        ...otpChallenge.widget,
+        success: data => {
+          if (active) void completePatientSignIn(data, otpChallenge.id);
         },
-        onWidgetFailure,
-      );
-    }).catch(error => {
-      if (active) onWidgetFailure(error);
+        failure: onWidgetFailure,
+      }).then(instanceId => {
+        widgetInstanceId = instanceId;
+        if (!active) {
+          destroyMsg91Widget(instanceId);
+          return;
+        }
+        return sendMsg91Otp(
+          otpChallenge.widget.identifier,
+          () => {
+            if (!active) return;
+            otpSent = true;
+            setOtpStatus('sent');
+            setNotice({ type: 'success', message: 'A verification code was sent to your registered mobile number.' });
+          },
+          onWidgetFailure,
+        );
+      }).catch(error => {
+        if (active) onWidgetFailure(error);
+      });
     });
 
     return () => {
@@ -664,7 +717,7 @@ export function Login() {
   };
   const handleSignIn = async event => {
     event.preventDefault();
-    if (submitting || !role) return;
+    if (submitting || loginRequestLockRef.current || !role) return;
     const nextErrors = {};
     if (!form.identifier.trim()) nextErrors.identifier = 'Enter your email address.';
     else if (role === 'patient'
@@ -677,6 +730,7 @@ export function Login() {
     setNotice(null);
     if (Object.keys(nextErrors).length) return;
 
+    loginRequestLockRef.current = true;
     setSubmitting(true);
     try {
       const response = await signIn({
@@ -707,7 +761,9 @@ export function Login() {
           ...(response.widget ? { widget: response.widget } : {}),
         });
         setSecondsRemaining(timerSeconds(response.expiresInSeconds, 300));
-        setResendRemaining(timerSeconds(response.resendAfterSeconds, 30, true));
+        const resendDelay = timerSeconds(response.resendAfterSeconds, 30, true);
+        loginResendAvailableAtRef.current = Date.now() + resendDelay * 1000;
+        setResendRemaining(resendDelay);
         setOtp('');
         return;
       }
@@ -716,11 +772,12 @@ export function Login() {
       setNotice({ type: 'error', message: error.message });
     } finally {
       setSubmitting(false);
+      loginRequestLockRef.current = false;
     }
   };
   const handleVerifyOtp = async event => {
     event.preventDefault();
-    if (submitting || !otpChallenge) return;
+    if (submitting || loginVerificationLockRef.current || !otpChallenge) return;
     if (secondsRemaining <= 0) {
       setNotice({ type: 'error', message: 'This OTP has expired. Request a new code to continue.' });
       return;
@@ -735,6 +792,7 @@ export function Login() {
     }
     setErrors({});
     setNotice(null);
+    loginVerificationLockRef.current = true;
     setSubmitting(true);
     try {
       if (otpChallenge.otpMode === 'development-test') {
@@ -744,19 +802,32 @@ export function Login() {
       }
       await verifyMsg91Otp(otp);
     } catch (error) {
+      loginVerificationLockRef.current = false;
       setNotice({ type: 'error', message: classifyMsg91Error(error).message });
       setSubmitting(false);
+    } finally {
+      if (otpChallenge.otpMode === 'development-test') {
+        loginVerificationLockRef.current = false;
+        setSubmitting(false);
+      }
     }
   };
   const handleResend = async () => {
-    if (submitting || !otpChallenge || resendRemaining > 0) return;
+    if (submitting
+      || loginResendLockRef.current
+      || !otpChallenge
+      || resendRemaining > 0
+      || Date.now() < loginResendAvailableAtRef.current) return;
+    loginResendLockRef.current = true;
     setSubmitting(true);
     setNotice(null);
     try {
       const response = await resendOtp({ challengeId: otpChallenge.id });
       if (response.success === false) throw new Error(response.message || 'A new verification code could not be sent.');
       setSecondsRemaining(timerSeconds(response.expiresInSeconds, 300));
-      setResendRemaining(timerSeconds(response.resendAfterSeconds, 30, true));
+      const resendDelay = timerSeconds(response.resendAfterSeconds, 30, true);
+      loginResendAvailableAtRef.current = Date.now() + resendDelay * 1000;
+      setResendRemaining(resendDelay);
       setErrors({});
       setOtpStatus('sending');
       await retryMsg91Otp(
@@ -775,6 +846,7 @@ export function Login() {
       setNotice({ type: 'error', message: error.message });
     } finally {
       setSubmitting(false);
+      loginResendLockRef.current = false;
     }
   };
 
@@ -792,7 +864,7 @@ export function Login() {
       {role && (otpChallenge
         ? (
           <form className="auth-form otp-form" onSubmit={handleVerifyOtp} noValidate>
-            <button type="button" className="otp-back" onClick={() => { setOtpChallenge(null); setOtp(''); setOtpStatus('idle'); setNotice(null); }}><ArrowLeft size={16} /> Back to sign in</button>
+            <button type="button" className="otp-back" disabled={submitting} onClick={() => { setOtpChallenge(null); setOtp(''); setOtpStatus('idle'); setNotice(null); }}><ArrowLeft size={16} /> Back to sign in</button>
             <div className="auth-form-heading">
               <h2>Verify your number</h2>
               <span>{otpChallenge.otpMode === 'development-test' ? 'Development test OTP mode' : 'Patient security check'}</span>
