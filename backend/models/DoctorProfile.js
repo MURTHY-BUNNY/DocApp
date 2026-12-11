@@ -10,6 +10,20 @@ const DAYS_OF_WEEK = [
   'Sunday',
 ];
 
+function availabilityHasNoOverlaps(slots) {
+  if (!slots.every(slot => slot.startTime < slot.endTime)) return false;
+  const groupedSlots = new Map();
+  for (const slot of slots) {
+    const daySlots = groupedSlots.get(slot.dayOfWeek) || [];
+    daySlots.push(slot);
+    groupedSlots.set(slot.dayOfWeek, daySlots);
+  }
+  return [...groupedSlots.values()].every(daySlots => {
+    const sorted = [...daySlots].sort((left, right) => left.startTime.localeCompare(right.startTime));
+    return sorted.every((slot, index) => index === 0 || sorted[index - 1].endTime <= slot.startTime);
+  });
+}
+
 const availabilitySchema = new mongoose.Schema({
   dayOfWeek: {
     type: String,
@@ -71,8 +85,8 @@ const doctorProfileSchema = new mongoose.Schema({
     type: [availabilitySchema],
     default: [],
     validate: {
-      validator: slots => slots.every(slot => slot.startTime < slot.endTime),
-      message: 'Availability end times must be later than start times.',
+      validator: availabilityHasNoOverlaps,
+      message: 'Availability slots on the same day cannot overlap.',
     },
   },
 }, {

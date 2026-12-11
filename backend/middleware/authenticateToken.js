@@ -28,12 +28,13 @@ export default function authenticateToken(req, res, next) {
       || typeof claims.sub !== 'string'
       || !USER_ID_PATTERN.test(claims.sub)
       || !USER_ROLES.includes(claims.role)
+      || (claims.version !== undefined && (!Number.isSafeInteger(claims.version) || claims.version < 0))
     ) {
       next(new HttpError(401, 'Authentication token is invalid.', undefined, 'TOKEN_INVALID'));
       return;
     }
 
-    req.user = { id: claims.sub, role: claims.role };
+    req.user = { id: claims.sub, role: claims.role, authVersion: claims.version ?? 0 };
     next();
   } catch (error) {
     if (error?.name === 'TokenExpiredError') {

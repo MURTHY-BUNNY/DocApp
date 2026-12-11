@@ -8,6 +8,7 @@ const PROFILE_ONLY_PATHS = new Set([
   '/api/doctors/me',
   '/api/receptionists/me',
   '/me',
+  '/dashboard',
 ]);
 
 export default function authorizeStaffApproval(options = {}) {
@@ -21,10 +22,15 @@ export default function authorizeStaffApproval(options = {}) {
 
     // Always read approval status from the database - never trust JWT claims
     const user = await User.findById(req.user.id)
-      .select('role approvalStatus accountStatus');
+      .select('role approvalStatus accountStatus authVersion');
 
     if (!user) {
       next(new HttpError(401, 'Authentication token is invalid.', undefined, 'TOKEN_INVALID'));
+      return;
+    }
+
+    if ((user.authVersion ?? 0) !== req.user.authVersion) {
+      next(new HttpError(401, 'Your session has expired. Sign in again to continue.', undefined, 'TOKEN_REVOKED'));
       return;
     }
 

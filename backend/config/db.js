@@ -10,6 +10,9 @@ import MedicalRecord from '../models/MedicalRecord.js';
 import Prescription from '../models/Prescription.js';
 import Notification from '../models/Notification.js';
 import ContactEnquiry from '../models/ContactEnquiry.js';
+import AdminAuditLog from '../models/AdminAuditLog.js';
+import Department from '../models/Department.js';
+import Specialization from '../models/Specialization.js';
 
 const CONNECTION_OPTIONS = {
   tls: true,
@@ -115,7 +118,7 @@ function configureDnsResolvers() {
 }
 
 function validateMongoUri() {
-  const mongoUri = process.env.MONGO_URI?.trim();
+  let mongoUri = process.env.MONGO_URI?.trim();
   if (!mongoUri || mongoUri === 'your_mongodb_connection_string') {
     throw new Error('MONGO_URI is missing. Obtain a connection string from MongoDB Atlas → Database → Connect → Drivers → Node.js and set it in backend/.env.');
   }
@@ -136,6 +139,19 @@ function validateMongoUri() {
 
   if (parsedUri.protocol === 'mongodb+srv:' && parsedUri.port) {
     throw new Error('MONGO_URI uses mongodb+srv:// and must not specify a port. Copy the Atlas driver URI without adding a port.');
+  }
+
+  if (process.env.NODE_ENV === 'test') {
+    const testDatabase = process.env.MONGO_TEST_DATABASE?.trim() || 'doccare_test';
+    if (!/^[a-z\d_-]+$/i.test(testDatabase)) {
+      throw new Error('MONGO_TEST_DATABASE must be a simple database name.');
+    }
+    const configuredDatabase = decodeURIComponent(parsedUri.pathname.slice(1));
+    if (!parsedUri.searchParams.has('authSource')) {
+      parsedUri.searchParams.set('authSource', configuredDatabase || 'admin');
+    }
+    parsedUri.pathname = `/${testDatabase}`;
+    mongoUri = parsedUri.toString();
   }
 
   return mongoUri;
@@ -167,6 +183,9 @@ export default function connectDatabase() {
         Prescription.init(),
         Notification.init(),
         ContactEnquiry.init(),
+        AdminAuditLog.init(),
+        Department.init(),
+        Specialization.init(),
       ]);
       console.info('MongoDB Atlas connection established.');
     })

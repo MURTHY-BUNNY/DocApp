@@ -2,6 +2,7 @@ import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
+import swaggerUi from 'swagger-ui-express';
 import { isDatabaseConnected } from './config/db.js';
 import authRoutes from './routes/authRoutes.js';
 import doctorRoutes from './routes/doctorRoutes.js';
@@ -10,6 +11,9 @@ import clinicalRoutes from './routes/clinicalRoutes.js';
 import patientRoutes from './routes/patientRoutes.js';
 import supportRoutes from './routes/supportRoutes.js';
 import receptionistRoutes from './routes/receptionistRoutes.js';
+import adminRoutes from './routes/adminRoutes.js';
+import registrationCatalogRoutes from './routes/registrationCatalogRoutes.js';
+import openApiSpec from './docs/openapi.js';
 
 export function createApp() {
   const configuredClientUrl = process.env.CLIENT_URL?.trim();
@@ -24,6 +28,8 @@ export function createApp() {
 
   const app = express();
 
+  // Keep Helmet's defaults for the main API; Swagger UI needs relaxed CSP on
+  // its own paths because it inlines script initialisation.
   app.use(helmet());
   app.use(cors({
     origin: (origin, callback) => {
@@ -35,6 +41,42 @@ export function createApp() {
   app.use(express.json({ limit: '1mb' }));
   app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
+  // ── Swagger UI – relax CSP only for documentation paths ──────────────────
+  app.use('/api-docs', (_req, res, next) => {
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; " +
+      "base-uri 'self'; " +
+      "form-action 'self'; " +
+      "frame-ancestors 'self'; " +
+      "object-src 'none'; " +
+      "img-src 'self' data: https:; " +
+      "font-src 'self' data: https:; " +
+      "style-src 'self' 'unsafe-inline' https:; " +
+      "script-src 'self' 'unsafe-inline'; " +
+      "connect-src 'self'",
+    );
+    next();
+  });
+
+  // Raw JSON spec endpoint (useful for client code-generation tooling)
+  app.get('/api-docs/openapi.json', (_req, res) => {
+    res.json(openApiSpec);
+  });
+
+  // Interactive Swagger UI
+  app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(openApiSpec, {
+    explorer: true,
+    customSiteTitle: 'DocCare API Documentation',
+    swaggerOptions: {
+      persistAuthorization: true,
+      docExpansion: 'list',
+      filter: true,
+      displayRequestDuration: true,
+    },
+  }));
+
+  // ── Root HTML ─────────────────────────────────────────────────────────────
   app.get('/', (_req, res) => {
     res.type('html').send(`<!doctype html>
 <html lang="en">
@@ -47,6 +89,7 @@ export function createApp() {
       <ul>
         <li><a href="/api">API information</a></li>
         <li><a href="/api/health">Health status</a></li>
+        <li><a href="/api-docs">API documentation (Swagger UI)</a></li>
       </ul>
     </main>
   </body>
@@ -57,6 +100,7 @@ export function createApp() {
     res.json({
       success: true,
       name: 'DocCare API',
+      documentation: 'GET /api-docs',
       routes: {
         health: 'GET /api/health',
         auth: {
@@ -67,12 +111,42 @@ export function createApp() {
           verifyOtp: 'POST /api/auth/verify-otp',
           resendOtp: 'POST /api/auth/resend-otp',
         },
+        catalog: {
+          specializations: 'GET /api/catalog/specializations',
+          departments: 'GET /api/catalog/departments',
+        },
         doctors: {
           directory: 'GET /api/doctors',
           profile: 'GET /api/doctors/:id',
+          dashboard: 'GET /api/doctors/dashboard',
           createOrUpdateProfile: 'POST /api/doctors/profile',
           myProfile: 'GET /api/doctors/me',
           updateMyProfile: 'PUT /api/doctors/me',
+        },
+        patients: {
+          dashboard: 'GET /api/patients/dashboard',
+          myProfile: 'GET /api/patients/me',
+          updateMyProfile: 'PUT /api/patients/me',
+          directory: 'GET /api/patients',
+        },
+        receptionists: {
+          dashboard: 'GET /api/receptionists/dashboard',
+          myProfile: 'GET /api/receptionists/me',
+          updateMyProfile: 'PUT /api/receptionists/me',
+        },
+        admin: {
+          login: 'POST /api/admin/auth/login',
+          logout: 'POST /api/admin/auth/logout',
+          session: 'GET /api/admin/auth/session',
+          dashboard: 'GET /api/admin/dashboard',
+          profile: '/api/admin/profile',
+          password: 'PUT /api/admin/password',
+        },
+        clinic: {
+          appointments: '/api/appointments',
+          medicalRecords: '/api/medical-records',
+          prescriptions: '/api/prescriptions',
+          notifications: '/api/notifications',
         },
       },
     });
@@ -81,7 +155,8 @@ export function createApp() {
   app.use('/api/health', healthRoutes);
 
   app.use('/api', (req, res, next) => {
-    const isStatelessSignOut = req.method === 'POST' && req.path === '/auth/signout';
+    const isStatelessSignOut = req.method === 'POST'
+      && ['/auth/signout', '/admin/auth/logout'].includes(req.path);
     if (!isDatabaseConnected() && !isStatelessSignOut) {
       res.status(503).json({
         success: false,
@@ -94,6 +169,8 @@ export function createApp() {
   });
 
   app.use('/api/auth', authRoutes);
+  app.use('/api/catalog', registrationCatalogRoutes);
+  app.use('/api/admin', adminRoutes);
   app.use('/api/doctors', doctorRoutes);
   app.use('/api', clinicalRoutes);
   app.use('/api/patients', patientRoutes);
@@ -113,16 +190,40 @@ export function createApp() {
       return;
     }
 
+    const isValidationError = error?.name === 'ValidationError';
+    const isCastError = error?.name === 'CastError';
+    const isDuplicateError = error?.code === 11000;
+    const inferredStatus = isValidationError || isCastError ? 400 : isDuplicateError ? 409 : 500;
     const status = Number.isInteger(error.status) && error.status >= 400 && error.status < 600
       ? error.status
-      : 500;
+      : inferredStatus;
     if (status >= 500 && !error.isOperational) console.error(error);
 
     const response = {
       success: false,
-      message: status >= 500 ? 'An unexpected server error occurred.' : error.message,
+      message: status >= 500
+        ? 'An unexpected server error occurred.'
+        : isValidationError
+          ? 'Request data failed validation.'
+          : isCastError
+            ? 'A request value is invalid.'
+            : isDuplicateError
+              ? 'A record with the provided details already exists.'
+              : error.message,
     };
     if (typeof error.code === 'string') response.code = error.code;
+    if (isValidationError) {
+      response.code = 'VALIDATION_ERROR';
+      response.errors = Object.values(error.errors || {}).map(validation => ({
+        field: validation.path,
+        message: validation.message,
+      }));
+    } else if (isCastError) {
+      response.code = 'INVALID_VALUE';
+      response.errors = [{ field: error.path, message: 'A request value has an invalid format.' }];
+    } else if (isDuplicateError) {
+      response.code = 'DUPLICATE_RECORD';
+    }
     if (error.field) {
       response.errors = [{ field: error.field, message: error.message }];
     }

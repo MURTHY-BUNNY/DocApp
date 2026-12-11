@@ -32,6 +32,19 @@ const DAYS_OF_WEEK = new Set([
 ]);
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 
+function availabilityHasNoOverlaps(slots) {
+  const groupedSlots = new Map();
+  for (const slot of slots) {
+    const daySlots = groupedSlots.get(slot.dayOfWeek) || [];
+    daySlots.push(slot);
+    groupedSlots.set(slot.dayOfWeek, daySlots);
+  }
+  return [...groupedSlots.values()].every(daySlots => {
+    const sorted = [...daySlots].sort((left, right) => left.startTime.localeCompare(right.startTime));
+    return sorted.every((slot, index) => index === 0 || sorted[index - 1].endTime <= slot.startTime);
+  });
+}
+
 function rejectUnknownFields(req, res, allowedFields, { requireFee = false } = {}) {
   const bodyValue = req.body;
   const bodyIsObject = bodyValue !== null
@@ -196,8 +209,8 @@ export const doctorProfileFieldsValidation = [
       && TIME_PATTERN.test(slot.startTime)
       && TIME_PATTERN.test(slot.endTime)
       && slot.startTime < slot.endTime
-    )))
-    .withMessage('Each availability slot needs a valid weekday and start/end times.'),
+    )) && availabilityHasNoOverlaps(slots))
+    .withMessage('Each availability slot needs a valid weekday and start/end times, without overlapping times on the same day.'),
 ];
 
 export const doctorDirectoryQueryValidation = [
@@ -215,4 +228,13 @@ export const doctorDirectoryQueryValidation = [
 
 export const doctorIdValidation = [
   param('id').isMongoId().withMessage('Doctor ID must be a valid MongoDB ObjectId.'),
+];
+
+export const doctorAvailabilityQueryValidation = [
+  query('date')
+    .matches(/^\d{4}-\d{2}-\d{2}$/)
+    .withMessage('Date must use YYYY-MM-DD format.')
+    .bail()
+    .isISO8601({ strict: true, strictSeparator: true })
+    .withMessage('Date must be a valid calendar date.'),
 ];

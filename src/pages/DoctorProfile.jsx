@@ -125,7 +125,7 @@ export default function DoctorProfile() {
           <aside className="booking-card">
             <h2>Appointments</h2>
             <p>Request an appointment with this approved doctor.</p>
-            <Link className="btn btn-primary btn-full" to={`/book/${doctor.id}`}>Request appointment</Link>
+            <Link className="btn btn-primary btn-full" to={`/book/${doctor.id}`}>Book appointment</Link>
           </aside>
         </div>
       </div>

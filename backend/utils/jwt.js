@@ -1,7 +1,7 @@
 import jwt from 'jsonwebtoken';
 
 export const AUTH_COOKIE_NAME = 'doccare_token';
-export const USER_ROLES = ['doctor', 'patient', 'receptionist'];
+export const USER_ROLES = ['admin', 'doctor', 'patient', 'receptionist'];
 const JWT_ISSUER = 'doccare-api';
 const JWT_EXPIRY_PATTERN = /^[1-9]\d*(?:s|m|h|d|w|y)$/i;
 
@@ -22,7 +22,7 @@ export function getJwtConfiguration() {
 export function signAccessToken(user) {
   const { secret, expiresIn } = getJwtConfiguration();
   return jwt.sign(
-    { role: user.role },
+    { role: user.role, version: user.authVersion ?? 0 },
     secret,
     {
       subject: user.id,

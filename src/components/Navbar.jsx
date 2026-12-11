@@ -4,13 +4,14 @@ import { CalendarDays, LogOut, Menu, X } from 'lucide-react';
 import { getSession, normalizeRole, signOut } from '../services/auth';
 
 const DASHBOARD_PATHS = {
+  admin: '/admin/dashboard',
   patient: '/patient/dashboard',
   doctor: '/doctor/dashboard',
   receptionist: '/receptionist/dashboard',
 };
 
 function needsSession(pathname) {
-  return /^\/(patient\/dashboard|doctor\/dashboard|receptionist\/dashboard|appointments|confirmation|book\/\d+)(\/|$)/.test(pathname);
+  return /^\/(admin\/dashboard|patient\/dashboard|doctor\/dashboard|receptionist\/dashboard|appointments|confirmation|book\/\d+)(\/|$)/.test(pathname);
 }
 
 export default function Navbar() {
@@ -55,7 +56,7 @@ export default function Navbar() {
       setSessionError('');
       setSignOutError('');
       setOpen(false);
-      navigate('/signin', { replace: true });
+      navigate(user?.role === 'admin' ? '/admin/login' : '/signin', { replace: true });
     } catch (error) {
       setSignOutError(error.message);
     }

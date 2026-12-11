@@ -18,6 +18,7 @@ import {
   sendMsg91Otp,
   verifyMsg91Otp,
 } from '../services/msg91Widget';
+import { getDepartments, getSpecializations } from '../services/catalog';
 import '../styles/auth.css';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -32,14 +33,14 @@ const DASHBOARDS = {
 const signupFields = {
   doctor: [
     { name: 'registrationNumber', label: 'Medical Registration Number', placeholder: 'e.g. MCI-123456', type: 'text' },
-    { name: 'specialization', label: 'Specialization', placeholder: 'Select specialization', type: 'select', options: ['Cardiology', 'Dermatology', 'General Medicine', 'Neurology', 'Obstetrics & Gynaecology', 'Ophthalmology', 'Orthopedics', 'Pediatrics', 'Psychiatry', 'Other'] },
+    { name: 'specialization', label: 'Specialization', placeholder: 'Select specialization', type: 'select' },
     { name: 'qualifications', label: 'Qualifications', placeholder: 'e.g. MBBS, MD', type: 'text' },
     { name: 'experience', label: 'Years of Experience', placeholder: 'e.g. 5', type: 'number' },
     { name: 'hospital', label: 'Hospital / Clinic Name', placeholder: 'Your hospital or clinic', type: 'text' },
   ],
   receptionist: [
     { name: 'employeeId', label: 'Employee ID', placeholder: 'Your employee ID', type: 'text' },
-    { name: 'department', label: 'Department', placeholder: 'Select department', type: 'select', options: ['Front Desk', 'Outpatient', 'Emergency', 'Admissions', 'Other'] },
+    { name: 'department', label: 'Department', placeholder: 'Select department', type: 'select' },
     { name: 'hospital', label: 'Hospital / Branch Name', placeholder: 'Your hospital or branch', type: 'text' },
     { name: 'shiftTiming', label: 'Shift Timing', placeholder: 'Select shift', type: 'select', options: ['Morning', 'Afternoon', 'Night', 'Rotating'] },
   ],
@@ -140,7 +141,11 @@ function SelectField({ name, label, value, onChange, error, options }) {
         aria-describedby={error ? errorId : undefined}
       >
         <option value="">Select an option</option>
-        {options.map(option => <option key={option} value={option}>{option}</option>)}
+        {options.map(option => {
+          const label = typeof option === 'string' ? option : option.name;
+          const optionValue = typeof option === 'string' ? option : option.id || option.name;
+          return <option key={optionValue} value={optionValue}>{label}</option>;
+        })}
       </select>
       {error && <small className="error" id={errorId}>{error}</small>}
     </label>
@@ -234,6 +239,11 @@ export function Signup() {
   const [otpStatus, setOtpStatus] = useState('idle');
   const [secondsRemaining, setSecondsRemaining] = useState(0);
   const [resendRemaining, setResendRemaining] = useState(0);
+  const [specializations, setSpecializations] = useState([]);
+  const [departments, setDepartments] = useState([]);
+  const [catalogError, setCatalogError] = useState('');
+  const [catalogReady, setCatalogReady] = useState(false);
+  const [catalogRetry, setCatalogRetry] = useState(0);
   const signupRequestLockRef = useRef(false);
   const signupResendLockRef = useRef(false);
   const signupVerificationLockRef = useRef(false);
@@ -241,6 +251,22 @@ export function Signup() {
   const signupInitialSendRef = useRef(null);
   const signupResendAvailableAtRef = useRef(0);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([getSpecializations(), getDepartments()])
+      .then(([specializationItems, departmentItems]) => {
+        if (!active) return;
+        setSpecializations(specializationItems);
+        setDepartments(departmentItems);
+        setCatalogReady(true);
+      })
+      .catch(error => {
+        if (!active) return;
+        setCatalogError(error.message || 'Registration options could not be loaded. Please try again.');
+      });
+    return () => { active = false; };
+  }, [catalogRetry]);
 
   const finalizePatientSignup = useCallback(async verification => {
     if (signupCompletionLockRef.current) return;
@@ -558,7 +584,7 @@ export function Signup() {
               </>
             )}
             {signupFields[role].map(field => field.type === 'select'
-              ? <SelectField key={field.name} name={field.name} label={field.label} value={form[field.name] || ''} onChange={handleChange} error={errors[field.name]} options={field.options} />
+              ? <SelectField key={field.name} name={field.name} label={field.label} value={form[field.name] || ''} onChange={handleChange} error={errors[field.name]} options={field.name === 'specialization' ? specializations : field.name === 'department' ? departments : field.options} />
               : <Field key={field.name} name={field.name} label={field.label} value={form[field.name] || ''} onChange={handleChange} error={errors[field.name]} type={field.type} placeholder={field.placeholder} min={field.name === 'experience' ? 0 : undefined} max={field.name === 'experience' ? 70 : undefined} />
             )}
             <PasswordField name="password" label="Password" value={form.password || ''} onChange={handleChange} error={errors.password} visible={visible} onToggle={() => setVisible(value => !value)} autoComplete="new-password" hint="At least 8 characters, including upper/lowercase, a number, and a symbol." />
@@ -568,9 +594,11 @@ export function Signup() {
             <input type="checkbox" checked={Boolean(form.termsAccepted)} onChange={event => updateForm(setForm, setErrors, 'termsAccepted', event.target.checked)} aria-invalid={Boolean(errors.termsAccepted)} />
             <span>I agree to the Terms and Conditions.</span>
           </label>
+          {catalogError && (role === 'doctor' || role === 'receptionist')
+            && <div className="auth-notice error" role="alert">{catalogError} <button type="button" className="resend-code" onClick={() => setCatalogRetry(value => value + 1)}>Retry</button></div>}
           {errors.termsAccepted && <small className="error terms-error">{errors.termsAccepted}</small>}
           {notice && <div className={`auth-notice ${notice.type}`} role={notice.type === 'error' ? 'alert' : 'status'}>{notice.message}</div>}
-          <button className="btn btn-primary btn-full auth-submit" type="submit" disabled={submitting}>
+          <button className="btn btn-primary btn-full auth-submit" type="submit" disabled={submitting || ((role === 'doctor' || role === 'receptionist') && !catalogReady)}>
             {submitting
               ? role === 'patient' ? 'Sending OTP…' : 'Submitting…'
               : role === 'patient' ? 'Send OTP' : `Create ${role[0].toUpperCase()}${role.slice(1)} Account`}

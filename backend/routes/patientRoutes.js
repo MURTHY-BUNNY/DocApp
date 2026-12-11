@@ -2,10 +2,14 @@ import { Router } from 'express';
 import authenticateToken from '../middleware/authenticateToken.js';
 import authorizeRoles from '../middleware/authorizeRoles.js';
 import authorizeStaffApproval from '../middleware/authorizeStaffApproval.js';
+import { getPatientDashboard } from '../controllers/dashboardController.js';
+import Appointment from '../models/Appointment.js';
 import User from '../models/User.js';
 import HttpError from '../utils/HttpError.js';
 
 const router = Router();
+
+router.get('/dashboard', authenticateToken, authorizeRoles('patient'), getPatientDashboard);
 
 router.get('/me', authenticateToken, authorizeRoles('patient'), async (req, res, next) => {
   try {
@@ -18,12 +22,33 @@ router.get('/me', authenticateToken, authorizeRoles('patient'), async (req, res,
 
 router.put('/me', authenticateToken, authorizeRoles('patient'), async (req, res, next) => {
   try {
-    const allowed = ['fullName', 'mobile', 'dateOfBirth', 'gender'];
-    const updates = Object.fromEntries(Object.entries(req.body || {}).filter(([key]) => allowed.includes(key)));
-    if (req.body?.email || req.body?.role || req.body?.passwordHash) {
-      throw new HttpError(400, 'Email, role, and password cannot be changed from this endpoint.', undefined, 'PATIENT_REQUEST_INVALID');
+    const allowed = ['fullName', 'dateOfBirth', 'gender'];
+    const body = req.body || {};
+    if (Object.keys(body).some(key => !allowed.includes(key))) {
+      throw new HttpError(400, 'Only name, date of birth, and gender can be updated.', undefined, 'PATIENT_REQUEST_INVALID');
     }
-    const user = await User.findById(req.user.id).select('+passwordHash');
+    const updates = { ...body };
+    if (Object.hasOwn(updates, 'fullName')
+      && (typeof updates.fullName !== 'string' || updates.fullName.trim().length < 2 || updates.fullName.trim().length > 120)) {
+      throw new HttpError(400, 'Full name must be between 2 and 120 characters.', 'fullName', 'PATIENT_REQUEST_INVALID');
+    }
+    if (Object.hasOwn(updates, 'dateOfBirth')) {
+      const date = typeof updates.dateOfBirth === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(updates.dateOfBirth)
+        ? new Date(`${updates.dateOfBirth}T00:00:00.000Z`)
+        : new Date(Number.NaN);
+      if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== updates.dateOfBirth || date >= new Date()) {
+        throw new HttpError(400, 'Date of birth must be a valid date in the past.', 'dateOfBirth', 'PATIENT_REQUEST_INVALID');
+      }
+      updates.dateOfBirth = date;
+    }
+    if (Object.hasOwn(updates, 'gender')
+      && !['Female', 'Male', 'Non-binary', 'Prefer not to say', 'Other'].includes(updates.gender)) {
+      throw new HttpError(400, 'Select a valid gender.', 'gender', 'PATIENT_REQUEST_INVALID');
+    }
+    if (Object.keys(updates).length === 0) {
+      throw new HttpError(400, 'Provide at least one profile field to update.', undefined, 'PATIENT_REQUEST_INVALID');
+    }
+    const user = await User.findById(req.user.id);
     if (!user) throw new HttpError(404, 'Patient profile was not found.', undefined, 'PATIENT_NOT_FOUND');
     Object.assign(user, updates);
     await user.save();
@@ -36,7 +61,20 @@ router.get('/', authenticateToken, authorizeRoles('doctor', 'receptionist'), aut
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
     const search = String(req.query.search || '').trim();
-    const filter = { role: 'patient', accountStatus: 'active' };
+    let doctorIds = [req.user.id];
+    if (req.user.role === 'receptionist') {
+      const receptionist = await User.findById(req.user.id).select('hospitalName');
+      doctorIds = receptionist?.hospitalName
+        ? await User.distinct('_id', {
+          role: 'doctor',
+          hospitalName: receptionist.hospitalName,
+          approvalStatus: 'approved',
+          accountStatus: 'active',
+        })
+        : [];
+    }
+    const patientIds = await Appointment.distinct('patientId', { doctorId: { $in: doctorIds } });
+    const filter = { _id: { $in: patientIds }, role: 'patient', accountStatus: 'active' };
     if (search) {
       const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       filter.$or = [

@@ -228,9 +228,10 @@ export async function verifyPatientOtp(req, res, next) {
 export async function getSession(req, res, next) {
   try {
     const user = await User.findById(req.user.id)
-      .select('fullName email mobile role approvalStatus accountStatus');
+      .select('fullName email mobile role approvalStatus accountStatus authVersion');
     const accountIsActive = user
       && user.role === req.user.role
+      && (user.authVersion ?? 0) === req.user.authVersion
       && (user.role === 'patient'
         ? user.accountStatus === 'active'
         : user.approvalStatus !== 'rejected' && user.accountStatus !== 'suspended');

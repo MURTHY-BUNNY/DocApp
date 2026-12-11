@@ -2,19 +2,6 @@ import { body } from 'express-validator';
 import normalizeMobileNumber from '../utils/normalizeMobileNumber.js';
 
 const STAFF_ROLES = ['doctor', 'receptionist'];
-const SPECIALIZATIONS = [
-  'Cardiology',
-  'Dermatology',
-  'General Medicine',
-  'Neurology',
-  'Obstetrics & Gynaecology',
-  'Ophthalmology',
-  'Orthopedics',
-  'Pediatrics',
-  'Psychiatry',
-  'Other',
-];
-const DEPARTMENTS = ['Front Desk', 'Outpatient', 'Emergency', 'Admissions', 'Other'];
 const SHIFT_TIMINGS = ['Morning', 'Afternoon', 'Night', 'Rotating'];
 const GENDERS = ['Female', 'Male', 'Non-binary', 'Prefer not to say', 'Other'];
 
@@ -54,7 +41,9 @@ export const signupValidation = [
     .withMessage('Medical registration number is required.'),
   body('specialization')
     .if(requiredFor('doctor'))
-    .isIn(SPECIALIZATIONS)
+    .isString()
+    .trim()
+    .isLength({ min: 1, max: 100 })
     .withMessage('Select a valid specialization.'),
   body('qualifications')
     .if(requiredFor('doctor'))
@@ -78,7 +67,9 @@ export const signupValidation = [
     .withMessage('Employee ID is required.'),
   body('department')
     .if(requiredFor('receptionist'))
-    .isIn(DEPARTMENTS)
+    .isString()
+    .trim()
+    .isLength({ min: 1, max: 100 })
     .withMessage('Select a valid department.'),
   body('shiftTiming')
     .if(requiredFor('receptionist'))

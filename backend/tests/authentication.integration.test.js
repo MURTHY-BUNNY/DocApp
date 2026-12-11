@@ -12,11 +12,14 @@ import connectDatabase, { disconnectDatabase } from '../config/db.js';
 import authenticateToken from '../middleware/authenticateToken.js';
 import authorizeRoles from '../middleware/authorizeRoles.js';
 import PatientOtpChallenge from '../models/PatientOtpChallenge.js';
+import AdminAuditLog from '../models/AdminAuditLog.js';
+import Specialization from '../models/Specialization.js';
 import User from '../models/User.js';
 import { doesVerifiedMobileMatch, hashPatientOtpChallenge } from '../services/patientOtpService.js';
 import { signAccessToken } from '../utils/jwt.js';
 
 const createdUserIds = [];
+const createdSpecializationIds = [];
 const TEST_JWT_SECRET = 'doccare-auth-integration-test-secret-0123456789';
 let apiServer;
 let authServer;
@@ -129,7 +132,7 @@ function makeAuthTestServer() {
   const app = express();
   app.use(cookieParser());
   app.get('/doctor-only', authenticateToken, authorizeRoles('doctor'), (req, res) => {
-    res.json({ user: req.user });
+    res.json({ user: { id: req.user.id, role: req.user.role } });
   });
   app.get('/any-authenticated-user', authenticateToken, (req, res) => {
     res.json({ user: req.user });
@@ -173,6 +176,11 @@ after(async () => {
   }
   if (createdUserIds.length) {
     await PatientOtpChallenge.deleteMany({ userId: { $in: createdUserIds } });
+  }
+  if (createdUserIds.length) await AdminAuditLog.deleteMany({ adminId: { $in: createdUserIds } });
+  if (createdSpecializationIds.length) {
+    await AdminAuditLog.deleteMany({ targetId: { $in: createdSpecializationIds } });
+    await Specialization.deleteMany({ _id: { $in: createdSpecializationIds } });
   }
   if (createdUserIds.length) await User.deleteMany({ _id: { $in: createdUserIds } });
   await disconnectDatabase();
@@ -319,6 +327,134 @@ test('suspended staff cannot sign in', async () => {
     assert.equal(result.body.code, 'ACCOUNT_SUSPENDED');
     assert.equal(result.cookie, null);
   }
+});
+
+test('Admin authentication is separate, Admin-only, and password changes revoke the current session', async () => {
+  const suffix = randomBytes(8).toString('hex');
+  const password = `AdminPass1!${suffix}`;
+  const admin = await User.create({
+    fullName: 'DocCare Admin Integration',
+    email: `doccare-admin-${suffix}@example.com`,
+    mobile: uniqueMobile(),
+    passwordHash: await bcrypt.hash(password, 4),
+    role: 'admin',
+    termsAcceptedAt: new Date(),
+  });
+  createdUserIds.push(admin.id);
+
+  const loginResponse = await fetch(`${baseUrl}/api/admin/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: admin.email, password }),
+  });
+  const login = await loginResponse.json();
+  assert.equal(loginResponse.status, 200);
+  assert.equal(login.authenticated, true);
+  assert.equal(login.user.role, 'admin');
+  assert.equal(Object.hasOwn(login.user, 'passwordHash'), false);
+  const cookie = loginResponse.headers.get('set-cookie').split(';', 1)[0];
+
+  const dashboard = await fetch(`${baseUrl}/api/admin/dashboard`, { headers: { Cookie: cookie } });
+  assert.equal(dashboard.status, 200);
+  assert.equal((await dashboard.json()).success, true);
+
+  const doctorRegistration = registrationData('doctor');
+  const doctorSignup = await postSignup(doctorRegistration);
+  assert.equal(doctorSignup.status, 201);
+  const doctorId = doctorSignup.body.user.id;
+  createdUserIds.push(doctorId);
+
+  const approval = await fetch(`${baseUrl}/api/admin/doctors/${doctorId}/approve`, {
+    method: 'POST',
+    headers: { Cookie: cookie },
+  });
+  assert.equal(approval.status, 200);
+  assert.equal((await approval.json()).user.approvalStatus, 'approved');
+
+  const specializationName = `Admin Test ${suffix}`;
+  const specializationResponse = await fetch(`${baseUrl}/api/admin/specializations`, {
+    method: 'POST',
+    headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: specializationName, description: 'Integration test catalog item.' }),
+  });
+  assert.equal(specializationResponse.status, 201);
+  const specialization = (await specializationResponse.json()).item;
+  createdSpecializationIds.push(specialization._id);
+
+  const assignment = await fetch(`${baseUrl}/api/admin/doctors/${doctorId}/specialization`, {
+    method: 'PUT',
+    headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ specializationId: specialization._id }),
+  });
+  assert.equal(assignment.status, 200);
+  assert.equal((await assignment.json()).user.specialization, specializationName);
+
+  const deactivation = await fetch(`${baseUrl}/api/admin/specializations/${specialization._id}/status`, {
+    method: 'PATCH',
+    headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ isActive: false }),
+  });
+  assert.equal(deactivation.status, 200);
+  const signupCatalog = await fetch(`${baseUrl}/api/catalog/specializations`);
+  assert.ok(!(await signupCatalog.json()).items.some(item => item.name === specializationName));
+  await AdminAuditLog.deleteMany({ targetId: specialization._id });
+  await Specialization.deleteOne({ _id: specialization._id });
+  createdSpecializationIds.splice(createdSpecializationIds.indexOf(specialization._id), 1);
+
+  const doctorLogin = await postLogin({
+    role: 'doctor',
+    email: doctorRegistration.email,
+    password: doctorRegistration.password,
+  });
+  const doctorCookie = doctorLogin.cookie.split(';', 1)[0];
+  const suspension = await fetch(`${baseUrl}/api/admin/doctors/${doctorId}/suspend`, {
+    method: 'POST',
+    headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason: 'Temporary account review.' }),
+  });
+  assert.equal(suspension.status, 200);
+  assert.equal((await suspension.json()).user.accountStatus, 'suspended');
+  const revokedDoctorSession = await fetch(`${baseUrl}/api/doctors/dashboard`, {
+    headers: { Cookie: doctorCookie },
+  });
+  assert.equal(revokedDoctorSession.status, 401);
+  assert.equal((await revokedDoctorSession.json()).code, 'TOKEN_REVOKED');
+
+  const reactivation = await fetch(`${baseUrl}/api/admin/doctors/${doctorId}/reactivate`, {
+    method: 'POST',
+    headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason: 'Review completed.' }),
+  });
+  assert.equal(reactivation.status, 200);
+  assert.equal((await reactivation.json()).user.accountStatus, 'active');
+
+  const audit = await fetch(`${baseUrl}/api/admin/audit-logs?targetType=user`, { headers: { Cookie: cookie } });
+  assert.equal(audit.status, 200);
+  assert.ok((await audit.json()).logs.some(log => log.action === 'doctor.approve' && log.targetId === doctorId));
+
+  const patient = await createRegisteredUser('patient');
+  const forbidden = await fetch(`${baseUrl}/api/admin/dashboard`, {
+    headers: { Authorization: `Bearer ${signAccessToken(patient.user)}` },
+  });
+  assert.equal(forbidden.status, 403);
+  assert.equal((await forbidden.json()).code, 'ROLE_FORBIDDEN');
+
+  const publicAdminSignup = await postSignup({
+    ...registrationData('patient'),
+    role: 'admin',
+  });
+  assert.equal(publicAdminSignup.status, 400);
+
+  const passwordUpdate = await fetch(`${baseUrl}/api/admin/password`, {
+    method: 'PUT',
+    headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ currentPassword: password, newPassword: `Changed1!${suffix}` }),
+  });
+  assert.equal(passwordUpdate.status, 200);
+
+  const revoked = await fetch(`${baseUrl}/api/admin/dashboard`, { headers: { Cookie: cookie } });
+  assert.equal(revoked.status, 401);
+  assert.equal((await revoked.json()).code, 'TOKEN_REVOKED');
 });
 
 test('session refresh reflects changed approval status', async () => {
@@ -569,14 +705,15 @@ test('patient OTP resend enforces the server-side cooldown', async () => {
 });
 
 test('JWT middleware verifies valid tokens and attaches only safe identity fields', async () => {
-  const token = signAccessToken({ id: '65f0123456789abcdef01234', role: 'doctor' });
+  const { user } = await createApprovedStaff();
+  const token = signAccessToken(user);
   const response = await fetch(`${authBaseUrl}/doctor-only`, {
     headers: { Authorization: `Bearer ${token}` },
   });
 
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), {
-    user: { id: '65f0123456789abcdef01234', role: 'doctor' },
+    user: { id: user.id, role: 'doctor' },
   });
 });
 
@@ -612,7 +749,8 @@ test('JWT middleware rejects expired tokens', async () => {
 });
 
 test('role authorization denies authenticated users with a different role', async () => {
-  const token = signAccessToken({ id: '65f0123456789abcdef01234', role: 'patient' });
+  const { user } = await createRegisteredUser('patient');
+  const token = signAccessToken(user);
   const response = await fetch(`${authBaseUrl}/doctor-only`, {
     headers: { Authorization: `Bearer ${token}` },
   });

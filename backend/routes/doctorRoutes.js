@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   createDoctorProfile,
+  getDoctorAvailability,
   getDoctorById,
   getMyProfile,
   listDoctors,
@@ -9,6 +10,7 @@ import {
 } from '../controllers/doctorController.js';
 import {
   doctorDirectoryQueryValidation,
+  doctorAvailabilityQueryValidation,
   doctorIdValidation,
   doctorProfileFieldsValidation,
   sendDoctorValidationErrors,
@@ -19,8 +21,11 @@ import {
 import authenticateToken from '../middleware/authenticateToken.js';
 import authorizeRoles from '../middleware/authorizeRoles.js';
 import authorizeStaffApproval from '../middleware/authorizeStaffApproval.js';
+import { getDoctorDashboard } from '../controllers/dashboardController.js';
 
 const router = Router();
+
+router.get('/dashboard', authenticateToken, authorizeRoles('doctor'), authorizeStaffApproval(), getDoctorDashboard);
 
 router.post(
   '/profile',
@@ -50,6 +55,13 @@ router.put(
   doctorProfileFieldsValidation,
   sendDoctorValidationErrors,
   updateMyProfile,
+);
+router.get(
+  '/:id/availability',
+  doctorIdValidation,
+  doctorAvailabilityQueryValidation,
+  sendDoctorValidationErrors,
+  getDoctorAvailability,
 );
 router.get('/:id', doctorIdValidation, getDoctorById);
 

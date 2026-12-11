@@ -4,7 +4,6 @@ import {
   Activity,
   Bell,
   CalendarDays,
-  ChevronLeft,
   ChevronRight,
   ClipboardList,
   FileText,
@@ -13,12 +12,31 @@ import {
   Search,
   ShieldCheck,
   Stethoscope,
+  Trash2,
   Users,
   UserRound,
 } from 'lucide-react';
 import ProtectedRoute from '../components/ProtectedRoute';
 import { EmptyState, FeatureNotice, PageIntro } from '../components/PortalUI';
 import { getSession } from '../services/auth';
+import { getDepartments } from '../services/catalog';
+import {
+  getPatientProfile,
+  getMyDoctorProfile,
+  getMyReceptionistProfile,
+  getRoleDashboard,
+  deleteNotification,
+  listAppointments,
+  listMedicalRecords,
+  listNotifications,
+  listPatients,
+  listPrescriptions,
+  markNotificationRead,
+  updateAppointmentStatus,
+  updateMyDoctorProfile,
+  updateMyReceptionistProfile,
+  updatePatientProfile,
+} from '../services/clinicService';
 
 const DASHBOARDS = {
   patient: {
@@ -56,12 +74,6 @@ const DASHBOARDS = {
   },
 };
 
-const DATA_GAPS = {
-  patient: 'Patient account services beyond authentication',
-  doctor: 'Doctor work-management services',
-  receptionist: 'Reception and clinic-management services',
-};
-
 const PENDING_LOCKED_SECTIONS = {
   doctor: [
     { id: 'appointments', label: 'Appointments', Icon: CalendarDays, reason: 'Hospital operations are restricted until your account is approved.' },
@@ -77,53 +89,174 @@ const PENDING_LOCKED_SECTIONS = {
 };
 const MAX_PATIENT_DOB = new Date().toISOString().slice(0, 10);
 
-function MetricUnavailable({ label }) {
+function MetricCard({ label, value }) {
   return (
     <article className="portal-metric-card">
-      <span className="portal-metric-value">—</span>
+      <span className="portal-metric-value">{value ?? '—'}</span>
       <h3>{label}</h3>
-      <p>Unavailable until a backend data service is added.</p>
     </article>
   );
 }
 
+function formatAppointmentDate(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? 'Date unavailable'
+    : date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+}
+
 function ProfileSection({ user, role }) {
+  const [profile, setProfile] = useState(user || {});
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [doctorProfileExists, setDoctorProfileExists] = useState(role !== 'doctor');
+  const [departments, setDepartments] = useState([]);
+  const [departmentError, setDepartmentError] = useState('');
+  const [form, setForm] = useState({
+    fullName: user?.fullName || '',
+    mobile: user?.mobile || '',
+    dateOfBirth: '',
+    gender: 'Prefer not to say',
+    department: 'Front Desk',
+    shiftTiming: 'Morning',
+    consultationFee: '',
+    about: '',
+    clinicAddress: '',
+  });
+
+  useEffect(() => {
+    let active = true;
+    const request = role === 'patient'
+      ? getPatientProfile()
+      : role === 'doctor'
+        ? (user?.approvalStatus === 'pending' ? Promise.resolve(user) : getMyDoctorProfile())
+        : getMyReceptionistProfile();
+    request.then(result => {
+      if (!active) return;
+      const nextProfile = { ...user, ...result };
+      setProfile(nextProfile);
+      if (role === 'doctor') setDoctorProfileExists(result?.hasPublicProfile === true);
+      setForm(current => ({
+        ...current,
+        fullName: nextProfile.fullName || '',
+        mobile: nextProfile.mobile || '',
+        dateOfBirth: nextProfile.dateOfBirth ? new Date(nextProfile.dateOfBirth).toISOString().slice(0, 10) : '',
+        gender: nextProfile.gender || 'Prefer not to say',
+        department: nextProfile.department || 'Front Desk',
+        shiftTiming: nextProfile.shiftTiming || 'Morning',
+        consultationFee: nextProfile.consultationFee ?? '',
+        about: nextProfile.about || '',
+        clinicAddress: nextProfile.clinicAddress || '',
+      }));
+    }).catch(apiError => {
+      if (active && role === 'doctor' && apiError.status === 404) {
+        setDoctorProfileExists(false);
+      } else if (active) {
+        setError(apiError.message || 'Profile details could not be loaded.');
+      }
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, [role, user]);
+
+  useEffect(() => {
+    if (role !== 'receptionist') return undefined;
+    let active = true;
+    getDepartments().then(items => {
+      if (active) setDepartments(items);
+    }).catch(apiError => {
+      if (active) setDepartmentError(apiError.message || 'Department options could not be loaded.');
+    });
+    return () => { active = false; };
+  }, [role]);
+
+  const updateForm = event => {
+    const { name, value } = event.target;
+    setForm(current => ({ ...current, [name]: value }));
+  };
+
+  const saveProfile = async event => {
+    event.preventDefault();
+    setSaving(true);
+    setError('');
+    setNotice('');
+    try {
+      const updated = role === 'patient'
+        ? await updatePatientProfile({
+          fullName: form.fullName,
+          dateOfBirth: form.dateOfBirth,
+          gender: form.gender,
+        })
+        : role === 'doctor'
+          ? await updateMyDoctorProfile({
+            consultationFee: Number(form.consultationFee),
+            about: form.about,
+            clinicAddress: form.clinicAddress,
+          })
+          : await updateMyReceptionistProfile({
+            fullName: form.fullName,
+            department: form.department,
+            shiftTiming: form.shiftTiming,
+          });
+      setProfile(current => ({ ...current, ...updated }));
+      if (role === 'doctor') setDoctorProfileExists(updated?.hasPublicProfile === true);
+      setNotice('Profile saved.');
+    } catch (apiError) {
+      setError(apiError.message || 'Profile could not be saved.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const details = [
-    ['Full name', user?.fullName],
-    ['Email address', user?.email],
-    ['Mobile number', user?.mobile],
+    ['Full name', profile?.fullName],
+    ['Email address', profile?.email],
+    ['Mobile number', profile?.mobile],
     ['Account type', role[0].toUpperCase() + role.slice(1)],
-    ['Approval status', user?.approvalStatus ? user.approvalStatus[0].toUpperCase() + user.approvalStatus.slice(1) : 'Not provided'],
+    ['Approval status', profile?.approvalStatus ? profile.approvalStatus[0].toUpperCase() + profile.approvalStatus.slice(1) : 'Not provided'],
   ];
 
-  if (role !== 'patient' && user?.registrationNumber) {
-    details.splice(4, 0, ['Medical registration number', user.registrationNumber]);
+  if (role === 'patient') {
+    details.push(['Date of birth', profile?.dateOfBirth ? new Date(profile.dateOfBirth).toLocaleDateString() : 'Not provided']);
+    details.push(['Gender', profile?.gender]);
   }
-  if (role === 'doctor' && user?.specialization) {
-    details.push(['Specialization', user.specialization]);
+  if (role !== 'patient' && profile?.registrationNumber) {
+    details.splice(4, 0, ['Medical registration number', profile.registrationNumber]);
   }
-  if (role === 'doctor' && user?.qualifications) {
-    details.push(['Qualifications', user.qualifications]);
+  if (role === 'doctor' && profile?.specialization) {
+    details.push(['Specialization', profile.specialization]);
   }
-  if (role === 'doctor' && user?.experience !== undefined) {
-    details.push(['Experience', `${user.experience} years`]);
+  if (role === 'doctor' && profile?.qualifications) {
+    details.push(['Qualifications', profile.qualifications]);
   }
-  if (role !== 'patient' && user?.hospital) {
-    details.push(['Hospital / Clinic', user.hospital]);
+  if (role === 'doctor' && profile?.experience !== undefined) {
+    details.push(['Experience', `${profile.experience} years`]);
   }
-  if (role === 'receptionist' && user?.employeeId) {
-    details.splice(4, 0, ['Employee ID', user.employeeId]);
+  if (role === 'doctor' && profile?.consultationFee !== undefined) {
+    details.push(['Consultation fee', profile.consultationFee]);
   }
-  if (role === 'receptionist' && user?.department) {
-    details.push(['Department', user.department]);
+  if (role !== 'patient' && profile?.hospitalName) {
+    details.push(['Hospital / Clinic', profile.hospitalName]);
   }
-  if (role === 'receptionist' && user?.shiftTiming) {
-    details.push(['Shift timing', user.shiftTiming]);
+  if (role === 'receptionist' && profile?.employeeId) {
+    details.splice(4, 0, ['Employee ID', profile.employeeId]);
+  }
+  if (role === 'receptionist' && profile?.department) {
+    details.push(['Department', profile.department]);
+  }
+  if (role === 'receptionist' && profile?.shiftTiming) {
+    details.push(['Shift timing', profile.shiftTiming]);
   }
 
   return (
     <div className="portal-section-content">
-      <PageIntro eyebrow="Account" title="Profile" description="These identity details are returned by the authenticated session endpoint." />
+      <PageIntro eyebrow="Account" title="Profile" description="Review and update profile information permitted for your account." />
+      {loading && <p role="status">Loading profile…</p>}
+      {error && <FeatureNotice variant="warning">{error}</FeatureNotice>}
+      {notice && <FeatureNotice variant="info">{notice}</FeatureNotice>}
       <div className="profile-details-grid">
         {details.map(([label, value]) => (
           <div className="profile-detail" key={label}>
@@ -137,20 +270,52 @@ function ProfileSection({ user, role }) {
           Your account is awaiting administrative approval. You can view your profile while hospital operations remain restricted.
         </FeatureNotice>
       )}
-      <FeatureNotice variant="warning">
-        Profile editing is unavailable because there is no profile update API. These account details are view-only; no changes can be saved here.
-      </FeatureNotice>
+      {!loading && (
+        <form className="portal-form" onSubmit={saveProfile}>
+          <label className="form-field">Full name<input name="fullName" value={form.fullName} onChange={updateForm} readOnly={role === 'doctor'} required minLength={2} maxLength={120} /></label>
+          {role === 'patient' && (
+            <>
+              <label className="form-field">Mobile number<input name="mobile" type="tel" value={form.mobile} readOnly /></label>
+              <label className="form-field">Date of birth<input name="dateOfBirth" type="date" value={form.dateOfBirth} onChange={updateForm} required max={MAX_PATIENT_DOB} /></label>
+              <label className="form-field">Gender<select name="gender" value={form.gender} onChange={updateForm}><option>Female</option><option>Male</option><option>Non-binary</option><option>Prefer not to say</option><option>Other</option></select></label>
+              <FeatureNotice variant="info">Mobile number changes require a separate verified identity flow and cannot be changed here.</FeatureNotice>
+            </>
+          )}
+          {role === 'doctor' && user?.approvalStatus === 'approved' && (
+            <>
+              <label className="form-field">Consultation fee<input name="consultationFee" type="number" min="0" step="0.01" value={form.consultationFee} onChange={updateForm} required /></label>
+              <label className="form-field">About<textarea name="about" maxLength={2000} value={form.about} onChange={updateForm} /></label>
+              <label className="form-field">Clinic address<textarea name="clinicAddress" maxLength={500} value={form.clinicAddress} onChange={updateForm} /></label>
+            </>
+          )}
+          {role === 'receptionist' && (
+            <>
+              <label className="form-field">Department<select name="department" value={departments.find(item => item._id === form.department || item.id === form.department || item.name === form.department)?.id || departments.find(item => item._id === form.department || item.id === form.department || item.name === form.department)?.name || ''} onChange={updateForm}><option value="">Select department</option>{departments.map(item => <option key={item.id || item._id || item.name} value={item.id || item._id || item.name}>{item.name}</option>)}</select>{departmentError && <small className="error">{departmentError}</small>}</label>
+              <label className="form-field">Shift timing<select name="shiftTiming" value={form.shiftTiming} onChange={updateForm}><option>Morning</option><option>Afternoon</option><option>Night</option><option>Rotating</option></select></label>
+            </>
+          )}
+          {(role === 'patient' || role === 'receptionist' || user?.approvalStatus === 'approved') && (
+            <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save profile'}</button>
+          )}
+        </form>
+      )}
     </div>
   );
 }
 
-function OverviewSection({ role, user, onNavigate, isPending }) {
+function OverviewSection({ role, user, onNavigate, isPending, dashboard, dashboardLoading, dashboardError }) {
   const config = DASHBOARDS[role];
-  const metricLabels = role === 'patient'
-    ? ['Upcoming appointments', 'Completed visits', 'Unread notifications']
-    : role === 'doctor'
-      ? ['Total appointments', 'Today’s appointments', 'Patients']
-      : ['Total appointments', 'Today’s appointments', 'Registered patients'];
+  const metrics = role === 'patient'
+    ? [
+      ['Upcoming appointments', dashboard?.summary?.upcomingAppointments],
+      ['Completed visits', dashboard?.summary?.completedAppointments],
+      ['Unread notifications', dashboard?.summary?.unreadNotifications],
+    ]
+    : [
+      ['Total appointments', dashboard?.summary?.totalAppointments],
+      ['Today’s appointments', dashboard?.summary?.todayAppointments],
+      ['Patients', dashboard?.summary?.patients],
+    ];
 
   return (
     <div className="portal-section-content">
@@ -164,14 +329,32 @@ function OverviewSection({ role, user, onNavigate, isPending }) {
           Your account is awaiting administrative approval. Profile and account settings are available. Hospital operations remain restricted until your account is approved.
         </FeatureNotice>
       )}
-      {!isPending && (
-        <FeatureNotice variant="warning">
-          {DATA_GAPS[role]} are not connected to the backend. Dashboard figures and lists cannot be loaded yet.
-        </FeatureNotice>
+      {dashboardLoading && <p role="status">Loading dashboard data…</p>}
+      {dashboardError && <FeatureNotice variant="warning">{dashboardError}</FeatureNotice>}
+      {!isPending && !dashboardError && dashboard && (
+        <div className="portal-metric-grid">
+          {metrics.map(([label, value]) => <MetricCard key={label} label={label} value={value} />)}
+        </div>
       )}
-      <div className="portal-metric-grid">
-        {metricLabels.map(label => <MetricUnavailable key={label} label={label} />)}
-      </div>
+      {!isPending && dashboard?.upcomingAppointments?.length > 0 && (
+        <div className="portal-quick-actions">
+          <h2>Upcoming appointments</h2>
+          <div className="portal-action-grid">
+            {dashboard.upcomingAppointments.slice(0, 3).map(appointment => {
+              const contact = role === 'patient' ? appointment.doctorId : appointment.patientId;
+              return (
+                <article className="portal-action-card" key={appointment._id}>
+                  <CalendarDays aria-hidden="true" />
+                  <span>
+                    <strong>{contact?.fullName || 'Appointment'}</strong>
+                    <small>{formatAppointmentDate(appointment.appointmentDate)} · {appointment.startTime} · {appointment.status}</small>
+                  </span>
+                </article>
+              );
+            })}
+          </div>
+        </div>
+      )}
       <div className="portal-quick-actions">
         <h2>Quick access</h2>
         {isPending ? (
@@ -181,20 +364,20 @@ function OverviewSection({ role, user, onNavigate, isPending }) {
         ) : role === 'patient' ? (
           <div className="portal-action-grid">
             <Link className="portal-action-card" to="/doctors"><Search /><span><strong>Browse doctors</strong><small>Explore the directory preview</small></span><ChevronRight /></Link>
-            <Link className="portal-action-card" to="/appointments"><CalendarDays /><span><strong>My appointments</strong><small>Appointment service is not connected</small></span><ChevronRight /></Link>
-            <button className="portal-action-card" type="button" onClick={() => onNavigate('records')}><FileText /><span><strong>Medical records</strong><small>Review the records service status</small></span><ChevronRight /></button>
+            <Link className="portal-action-card" to="/appointments"><CalendarDays /><span><strong>My appointments</strong><small>View and manage your appointments</small></span><ChevronRight /></Link>
+            <button className="portal-action-card" type="button" onClick={() => onNavigate('records')}><FileText /><span><strong>Medical records</strong><small>Review your records and prescriptions</small></span><ChevronRight /></button>
           </div>
         ) : role === 'doctor' ? (
           <div className="portal-action-grid">
-            <button className="portal-action-card" type="button" onClick={() => onNavigate('appointments')}><CalendarDays /><span><strong>Appointment management</strong><small>Waiting for appointment APIs</small></span><ChevronRight /></button>
-            <button className="portal-action-card" type="button" onClick={() => onNavigate('schedule')}><ClipboardList /><span><strong>Manage schedule</strong><small>Availability service is not connected</small></span><ChevronRight /></button>
-            <button className="portal-action-card" type="button" onClick={() => onNavigate('patients')}><Users /><span><strong>Patient list</strong><small>Patient directory API is not connected</small></span><ChevronRight /></button>
+            <button className="portal-action-card" type="button" onClick={() => onNavigate('appointments')}><CalendarDays /><span><strong>Appointment management</strong><small>Review requests and update status</small></span><ChevronRight /></button>
+            <button className="portal-action-card" type="button" onClick={() => onNavigate('schedule')}><ClipboardList /><span><strong>Manage schedule</strong><small>Update your published availability</small></span><ChevronRight /></button>
+            <button className="portal-action-card" type="button" onClick={() => onNavigate('patients')}><Users /><span><strong>Patient list</strong><small>Search patients assigned to you</small></span><ChevronRight /></button>
           </div>
         ) : (
           <div className="portal-action-grid">
-            <button className="portal-action-card" type="button" onClick={() => onNavigate('registration')}><UserRound /><span><strong>Register a patient</strong><small>Patient management API is not connected</small></span><ChevronRight /></button>
-            <button className="portal-action-card" type="button" onClick={() => onNavigate('appointments')}><CalendarDays /><span><strong>Appointments</strong><small>Appointment APIs are not connected</small></span><ChevronRight /></button>
-            <button className="portal-action-card" type="button" onClick={() => onNavigate('doctors')}><Stethoscope /><span><strong>Doctor directory</strong><small>Open the available directory preview</small></span><ChevronRight /></button>
+            <button className="portal-action-card" type="button" onClick={() => onNavigate('registration')}><UserRound /><span><strong>Register a patient</strong><small>Patient identity must be verified by OTP</small></span><ChevronRight /></button>
+            <button className="portal-action-card" type="button" onClick={() => onNavigate('appointments')}><CalendarDays /><span><strong>Appointments</strong><small>Coordinate appointments in your clinic</small></span><ChevronRight /></button>
+            <button className="portal-action-card" type="button" onClick={() => onNavigate('doctors')}><Stethoscope /><span><strong>Doctor directory</strong><small>Browse active approved doctors</small></span><ChevronRight /></button>
           </div>
         )}
       </div>
@@ -233,113 +416,387 @@ function UnavailableSection({ title, description, icon: Icon = Activity, childre
 }
 
 function PatientRegistrationForm() {
-  const [notice, setNotice] = useState('');
-
-  const handleSubmit = event => {
-    event.preventDefault();
-    setNotice('No patient record was created. Patient registration requires a backend patient-management endpoint.');
-  };
-
   return (
     <div className="portal-section-content">
-      <PageIntro eyebrow="Patient management" title="Register a patient" description="This form preview shows the information a receptionist workflow will need." />
-      <FeatureNotice variant="warning">No patient registration endpoint exists. Do not enter real patient information; submissions are not sent or saved.</FeatureNotice>
-      <form className="portal-form" onSubmit={handleSubmit}>
-        <label className="form-field">Full name<input name="fullName" autoComplete="name" required minLength={2} maxLength={120} /></label>
-        <label className="form-field">Email address<input name="email" type="email" autoComplete="email" required maxLength={254} /></label>
-        <label className="form-field">Mobile number<input name="mobile" type="tel" autoComplete="tel" required pattern="\+?[\d\s().-]{7,20}" /></label>
-        <label className="form-field">Date of birth<input name="dateOfBirth" type="date" required max={MAX_PATIENT_DOB} /></label>
-        <label className="form-field">Gender
-          <select name="gender" required defaultValue="">
-            <option value="" disabled>Select an option</option>
-            <option>Female</option><option>Male</option><option>Non-binary</option><option>Prefer not to say</option><option>Other</option>
-          </select>
-        </label>
-        {notice && <p className="portal-form-notice" role="status">{notice}</p>}
-        <button className="btn btn-primary" type="submit">Preview registration</button>
-      </form>
+      <PageIntro eyebrow="Patient management" title="Register a patient" description="Patient accounts must be created by the patient and verified against their own mobile number." />
+      <FeatureNotice variant="info">The existing patient signup workflow verifies the patient's mobile number with MSG91 before creating an account. This receptionist workspace does not collect or submit patient identity data.</FeatureNotice>
+      <Link className="btn btn-outline" to="/signup">Open patient signup</Link>
     </div>
   );
 }
 
-function makeWeekDates() {
-  const monday = new Date();
-  monday.setHours(0, 0, 0, 0);
-  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
-  return Array.from({ length: 7 }, (_, index) => {
-    const date = new Date(monday);
-    date.setDate(monday.getDate() + index);
-    return date;
-  });
-}
-
-const INITIAL_WEEK_DATES = makeWeekDates();
-
-function shiftWeekDates(dates, offset) {
-  return dates.map(date => {
-    const shifted = new Date(date);
-    shifted.setDate(shifted.getDate() + (offset * 7));
-    return shifted;
-  });
-}
-
 function ScheduleSection() {
-  const [dates, setDates] = useState(INITIAL_WEEK_DATES);
-  const format = date => date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  const [availability, setAvailability] = useState([]);
+  const [consultationFee, setConsultationFee] = useState('');
+  const [hasPublicProfile, setHasPublicProfile] = useState(false);
+  const [dayOfWeek, setDayOfWeek] = useState('Monday');
+  const [startTime, setStartTime] = useState('09:00');
+  const [endTime, setEndTime] = useState('17:00');
+  const [editingIndex, setEditingIndex] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getMyDoctorProfile(controller.signal)
+      .then(profile => {
+        setAvailability(profile?.availability || []);
+        setHasPublicProfile(profile?.hasPublicProfile === true);
+        if (profile?.consultationFee != null) {
+          setConsultationFee(String(profile.consultationFee));
+        }
+      })
+      .catch(apiError => {
+        if (apiError.name === 'CanceledError') return;
+        setError(apiError.message || 'Availability could not be loaded.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, []);
+
+  const saveAvailability = async nextAvailability => {
+    setSaving(true);
+    setError('');
+    setNotice('');
+    try {
+      const payload = { availability: nextAvailability };
+      if (!hasPublicProfile) {
+        payload.consultationFee = Number(consultationFee);
+      }
+      const profile = await updateMyDoctorProfile(payload);
+      setAvailability(profile.availability || []);
+      setHasPublicProfile(profile.hasPublicProfile === true);
+      setEditingIndex(null);
+      setNotice('Availability saved.');
+    } catch (apiError) {
+      setError(apiError.message || 'Availability could not be saved.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const addAvailability = event => {
+    event.preventDefault();
+    const updatedRange = { dayOfWeek, startTime, endTime };
+    const nextAvailability = (editingIndex === null
+      ? [...availability, updatedRange]
+      : availability.map((range, index) => index === editingIndex ? updatedRange : range))
+      .sort((left, right) => left.dayOfWeek.localeCompare(right.dayOfWeek) || left.startTime.localeCompare(right.startTime));
+    saveAvailability(nextAvailability);
+  };
+
+  const removeAvailability = index => {
+    if (editingIndex === index) setEditingIndex(null);
+    else if (editingIndex !== null && editingIndex > index) setEditingIndex(current => current - 1);
+    saveAvailability(availability.filter((_, itemIndex) => itemIndex !== index));
+  };
+
+  const editAvailability = index => {
+    const range = availability[index];
+    setEditingIndex(index);
+    setDayOfWeek(range.dayOfWeek);
+    setStartTime(range.startTime);
+    setEndTime(range.endTime);
+    setError('');
+    setNotice('');
+  };
+
+  const cancelEdit = () => {
+    setEditingIndex(null);
+    setDayOfWeek('Monday');
+    setStartTime('09:00');
+    setEndTime('17:00');
+  };
 
   return (
     <div className="portal-section-content">
-      <PageIntro eyebrow="Doctor workspace" title="Schedule management" description="Review a weekly calendar shell while availability services are being prepared." />
-      <FeatureNotice variant="warning">No schedule data is available. The calendar below is intentionally blank; changes cannot be saved without schedule APIs.</FeatureNotice>
-      <div className="schedule-toolbar">
-        <button className="btn btn-outline" type="button" aria-label="Previous week" onClick={() => setDates(current => shiftWeekDates(current, -1))}><ChevronLeft size={17} /> Previous</button>
-        <strong>{format(dates[0])} – {format(dates[6])}</strong>
-        <button className="btn btn-outline" type="button" aria-label="Next week" onClick={() => setDates(current => shiftWeekDates(current, 1))}>Next <ChevronRight size={17} /></button>
-      </div>
-      <div className="schedule-grid">
-        {dates.map(date => <div className="schedule-day" key={date.toISOString()}><strong>{format(date)}</strong><span>No availability loaded</span></div>)}
-      </div>
+      <PageIntro eyebrow="Doctor workspace" title="Schedule management" description="Manage the weekly availability patients can use when requesting appointments." />
+      {loading && <p role="status">Loading availability…</p>}
+      {error && <FeatureNotice variant="warning">{error}</FeatureNotice>}
+      {notice && <FeatureNotice variant="info">{notice}</FeatureNotice>}
+      {!loading && !hasPublicProfile && (
+        <FeatureNotice variant="info">
+          Your public profile has not been created yet. Add a consultation fee below to publish your first availability slot and appear in the doctor directory.
+        </FeatureNotice>
+      )}
+      {!loading && (
+        <>
+          {availability.length === 0 ? (
+            <EmptyState icon={ClipboardList} title="No availability published" description="Add one or more weekly time ranges to accept appointment requests." />
+          ) : (
+            <div className="schedule-grid">
+              {availability.map((slot, index) => (
+                <div className="schedule-day" key={`${slot.dayOfWeek}-${slot.startTime}-${index}`}>
+                  <strong>{slot.dayOfWeek}</strong>
+                  <span>{slot.startTime}–{slot.endTime}</span>
+                  <button className="btn btn-outline" type="button" disabled={saving} onClick={() => editAvailability(index)}>Edit</button>
+                  <button className="btn btn-outline" type="button" disabled={saving} onClick={() => removeAvailability(index)}>Remove</button>
+                </div>
+              ))}
+            </div>
+          )}
+          <form className="portal-form" onSubmit={addAvailability}>
+            {!hasPublicProfile && (
+              <label className="form-field">Consultation fee (required to publish your profile)
+                <input type="number" min="0" step="0.01" value={consultationFee} onChange={event => setConsultationFee(event.target.value)} required />
+              </label>
+            )}
+            <label className="form-field">Day
+              <select value={dayOfWeek} onChange={event => setDayOfWeek(event.target.value)}>
+                {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map(day => <option key={day}>{day}</option>)}
+              </select>
+            </label>
+            <label className="form-field">Start time<input type="time" step="1800" value={startTime} onChange={event => setStartTime(event.target.value)} required /></label>
+            <label className="form-field">End time<input type="time" step="1800" value={endTime} onChange={event => setEndTime(event.target.value)} required /></label>
+            <div className="portal-form-actions">
+              <button className="btn btn-primary" type="submit" disabled={saving || startTime >= endTime || (!hasPublicProfile && consultationFee === '')}>{saving ? 'Saving…' : editingIndex === null ? 'Add availability' : 'Update availability'}</button>
+              {editingIndex !== null && <button className="btn btn-outline" type="button" disabled={saving} onClick={cancelEdit}>Cancel edit</button>}
+            </div>
+          </form>
+        </>
+      )}
     </div>
   );
 }
 
 function AppointmentWorkspace({ role }) {
-  const title = role === 'doctor' ? 'Appointment management' : 'Appointment management';
+  const [appointments, setAppointments] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [updatingId, setUpdatingId] = useState('');
+
+  useEffect(() => {
+    listAppointments({ page: 1, limit: 50 })
+      .then(result => setAppointments(result.appointments || []))
+      .catch(apiError => setError(apiError.message || 'Appointments could not be loaded.'))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const changeStatus = async (appointment, status) => {
+    setUpdatingId(appointment._id);
+    setError('');
+    try {
+      const result = await updateAppointmentStatus(appointment._id, status);
+      setAppointments(current => current.map(item => item._id === appointment._id
+        ? { ...result.appointment, patientId: item.patientId, doctorId: item.doctorId }
+        : item));
+    } catch (apiError) {
+      setError(apiError.message || 'Appointment status could not be updated.');
+    } finally {
+      setUpdatingId('');
+    }
+  };
+
   return (
-    <UnavailableSection
-      title={title}
-      description={role === 'doctor'
-        ? 'Review requests and manage appointment status.'
-        : 'Create, reschedule, confirm, and cancel clinic appointments.'}
-      icon={CalendarDays}
-    />
+    <div className="portal-section-content">
+      <PageIntro eyebrow="Workspace" title="Appointment management" description={role === 'doctor'
+        ? 'Review your appointment requests and update their status.'
+        : 'Review and coordinate appointments for your clinic.'} />
+      {error && <FeatureNotice variant="warning">{error}</FeatureNotice>}
+      {loading ? <p role="status">Loading appointments…</p> : appointments.length === 0 ? (
+        <EmptyState icon={CalendarDays} title="No appointments found" description="Appointments will appear here when patients request a visit." />
+      ) : (
+        <div className="portal-action-grid">
+          {appointments.map(appointment => {
+            const patient = appointment.patientId;
+            const doctor = appointment.doctorId;
+            return (
+              <article className="portal-action-card" key={appointment._id}>
+                <CalendarDays aria-hidden="true" />
+                <span>
+                  <strong>{patient?.fullName || 'Patient'}{role === 'receptionist' && doctor?.fullName ? ` · ${doctor.fullName}` : ''}</strong>
+                  <small>{formatAppointmentDate(appointment.appointmentDate)} · {appointment.startTime}–{appointment.endTime} · {appointment.status}</small>
+                  {role === 'doctor' && patient?.mobile && <small>{patient.mobile}</small>}
+                </span>
+                {appointment.status === 'pending' && (
+                  <>
+                    <button type="button" className="btn btn-outline" disabled={updatingId === appointment._id} onClick={() => changeStatus(appointment, 'confirmed')}>Confirm</button>
+                    <button type="button" className="btn btn-outline" disabled={updatingId === appointment._id} onClick={() => changeStatus(appointment, 'rejected')}>Reject</button>
+                  </>
+                )}
+                {role === 'doctor' && appointment.status === 'confirmed' && (
+                  <button type="button" className="btn btn-outline" disabled={updatingId === appointment._id} onClick={() => changeStatus(appointment, 'completed')}>Complete</button>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }
 
 function PatientListSection({ role }) {
+  const [search, setSearch] = useState('');
+  const [patients, setPatients] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  const searchPatients = async event => {
+    event.preventDefault();
+    setLoading(true);
+    setError('');
+    try {
+      const result = await listPatients({ search: search.trim(), page: 1, limit: 50 });
+      setPatients(result.patients || []);
+    } catch (apiError) {
+      setError(apiError.message || 'Patients could not be loaded.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
-    <UnavailableSection
-      title={role === 'doctor' ? 'Patient list' : 'Patient management'}
-      description="Search and review patient profiles and their appointment history."
-      icon={Users}
-    >
-      <div className="directory-search-form disabled-search">
+    <div className="portal-section-content">
+      <PageIntro eyebrow="Patient management" title={role === 'doctor' ? 'Patient list' : 'Patient management'} description="Search patient profiles connected to your doctor or clinic appointments." />
+      <form className="directory-search-form" onSubmit={searchPatients}>
         <label className="form-field">Search patient records
-          <input type="search" disabled placeholder="Patient directory API not available" />
+          <input type="search" value={search} onChange={event => setSearch(event.target.value)} maxLength={100} placeholder="Name, email, or mobile" />
         </label>
-        <button className="btn btn-outline" type="button" disabled><Search size={16} /> Search</button>
-      </div>
-      <EmptyState
-        icon={Users}
-        title="Patient directory is not connected"
-        description="A role-protected patient directory and profile API are required before patient records can be searched or viewed."
-      />
-    </UnavailableSection>
+        <button className="btn btn-outline" type="submit" disabled={loading}><Search size={16} /> Search</button>
+      </form>
+      {error && <FeatureNotice variant="warning">{error}</FeatureNotice>}
+      {loading ? <p role="status">Searching patients…</p> : patients.length === 0 ? (
+        <EmptyState icon={Users} title="No patients to show" description="Search results include only patients with an appointment in your authorized clinic or practice." />
+      ) : (
+        <div className="portal-metric-grid">
+          {patients.map(patient => (
+            <article className="portal-metric-card" key={patient._id}>
+              <h3>{patient.fullName}</h3>
+              <p>{patient.mobile}</p>
+              <p>{patient.email}</p>
+            </article>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
-function renderSection(role, section, user, onNavigate, isPending) {
-  if (section === 'overview') return <OverviewSection role={role} user={user} onNavigate={onNavigate} isPending={isPending} />;
+function RecordsSection() {
+  const [records, setRecords] = useState([]);
+  const [prescriptions, setPrescriptions] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([listMedicalRecords(), listPrescriptions()])
+      .then(([recordResult, prescriptionResult]) => {
+        if (!active) return;
+        setRecords(recordResult.records || []);
+        setPrescriptions(prescriptionResult.prescriptions || []);
+      })
+      .catch(apiError => {
+        if (active) setError(apiError.message || 'Medical information could not be loaded.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, []);
+
+  return (
+    <div className="portal-section-content">
+      <PageIntro eyebrow="Your care" title="Medical records" description="Review clinical records and prescriptions shared by your care team." />
+      {error && <FeatureNotice variant="warning">{error}</FeatureNotice>}
+      {loading ? <p role="status">Loading medical information…</p> : (
+        <>
+          <h2>Records</h2>
+          {records.length === 0 ? <EmptyState icon={FileText} title="No medical records yet" description="New records will appear here when your care team adds them." /> : (
+            <div className="portal-action-grid">
+              {records.map(record => (
+                <article className="portal-action-card" key={record._id}>
+                  <FileText aria-hidden="true" />
+                  <span><strong>{record.title}</strong><small>{record.recordType} · {record.doctorId?.fullName || 'Care team'} · {formatAppointmentDate(record.createdAt)}</small>{record.diagnosis && <small>{record.diagnosis}</small>}</span>
+                </article>
+              ))}
+            </div>
+          )}
+          <h2>Prescriptions</h2>
+          {prescriptions.length === 0 ? <EmptyState icon={ClipboardList} title="No prescriptions yet" description="Prescriptions from your care team will appear here." /> : (
+            <div className="portal-action-grid">
+              {prescriptions.map(prescription => (
+                <article className="portal-action-card" key={prescription._id}>
+                  <ClipboardList aria-hidden="true" />
+                  <span><strong>{prescription.diagnosis || 'Prescription'}</strong><small>{prescription.doctorId?.fullName || 'Care team'} · {formatAppointmentDate(prescription.createdAt)}</small><small>{prescription.medications.map(medication => medication.name).join(', ')}</small></span>
+                </article>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function NotificationsSection() {
+  const [notifications, setNotifications] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [updatingId, setUpdatingId] = useState('');
+
+  useEffect(() => {
+    listNotifications()
+      .then(result => setNotifications(result.notifications || []))
+      .catch(apiError => setError(apiError.message || 'Notifications could not be loaded.'))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const markRead = async notification => {
+    setUpdatingId(notification._id);
+    setError('');
+    try {
+      const result = await markNotificationRead(notification._id);
+      setNotifications(current => current.map(item => item._id === notification._id ? result.notification : item));
+    } catch (apiError) {
+      setError(apiError.message || 'The notification could not be updated.');
+    } finally {
+      setUpdatingId('');
+    }
+  };
+
+  const removeNotification = async notification => {
+    setUpdatingId(notification._id);
+    setError('');
+    try {
+      await deleteNotification(notification._id);
+      setNotifications(current => current.filter(item => item._id !== notification._id));
+    } catch (apiError) {
+      setError(apiError.message || 'The notification could not be deleted.');
+    } finally {
+      setUpdatingId('');
+    }
+  };
+
+  return (
+    <div className="portal-section-content">
+      <PageIntro eyebrow="Your account" title="Notifications" description="Review appointment updates and other account notifications." />
+      {error && <FeatureNotice variant="warning">{error}</FeatureNotice>}
+      {loading ? <p role="status">Loading notifications…</p> : notifications.length === 0 ? (
+        <EmptyState icon={Bell} title="You’re all caught up" description="New notifications will appear here." />
+      ) : (
+        <div className="portal-action-grid">
+          {notifications.map(notification => (
+            <article className="portal-action-card" key={notification._id}>
+              <Bell aria-hidden="true" />
+              <span><strong>{notification.title}</strong><small>{notification.message}</small><small>{formatAppointmentDate(notification.createdAt)} · {notification.isRead ? 'Read' : 'Unread'}</small></span>
+              {!notification.isRead && <button className="btn btn-outline" type="button" disabled={updatingId === notification._id} onClick={() => markRead(notification)}>Mark read</button>}
+              <button className="btn btn-outline" type="button" disabled={updatingId === notification._id} aria-label={`Delete ${notification.title}`} onClick={() => removeNotification(notification)}><Trash2 size={16} /> Delete</button>
+            </article>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function renderSection(role, section, user, onNavigate, isPending, dashboard, dashboardLoading, dashboardError) {
+  if (section === 'overview') return <OverviewSection role={role} user={user} onNavigate={onNavigate} isPending={isPending} dashboard={dashboard} dashboardLoading={dashboardLoading} dashboardError={dashboardError} />;
   if (section === 'profile') return <ProfileSection role={role} user={user} />;
 
   // Pending staff: locked sections show restricted state
@@ -350,10 +807,10 @@ function renderSection(role, section, user, onNavigate, isPending) {
   }
 
   if (role === 'patient' && section === 'records') {
-    return <UnavailableSection title="Medical records" description="Review medical history, uploaded documents, and prescriptions." icon={FileText} />;
+    return <RecordsSection />;
   }
   if (role === 'patient' && section === 'notifications') {
-    return <UnavailableSection title="Notifications" description="Review appointment updates and patient notifications." icon={Bell} />;
+    return <NotificationsSection />;
   }
   if ((role === 'doctor' || role === 'receptionist') && section === 'appointments') {
     return <AppointmentWorkspace role={role} />;
@@ -365,10 +822,10 @@ function renderSection(role, section, user, onNavigate, isPending) {
   if (role === 'receptionist' && section === 'registration') return <PatientRegistrationForm />;
   if (role === 'receptionist' && section === 'doctors') {
     return (
-      <UnavailableSection title="Doctor directory" description="Browse and search the clinic’s registered doctors." icon={Stethoscope}>
-        <FeatureNotice variant="warning">Only a sample public directory is available. It is not a clinic roster and does not provide live availability.</FeatureNotice>
-        <Link className="btn btn-outline" to="/doctors">Open directory preview</Link>
-      </UnavailableSection>
+      <div className="portal-section-content">
+        <PageIntro eyebrow="Clinic workspace" title="Doctor directory" description="Browse active approved doctors and their published profiles." />
+        <Link className="btn btn-outline" to="/doctors">Open doctor directory</Link>
+      </div>
     );
   }
   return <UnavailableSection title="Workspace" description="This section is not available." />;
@@ -383,6 +840,9 @@ function RoleDashboardContent({ role }) {
   const [isPending, setIsPending] = useState(false);
   const [sessionMessage, setSessionMessage] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [dashboard, setDashboard] = useState(null);
+  const [dashboardLoading, setDashboardLoading] = useState(true);
+  const [dashboardError, setDashboardError] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -397,6 +857,22 @@ function RoleDashboardContent({ role }) {
     });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getRoleDashboard(role, controller.signal)
+      .then(result => {
+        setDashboard(result);
+        setDashboardError('');
+      })
+      .catch(error => {
+        if (error.name !== 'CanceledError') setDashboardError(error.message || 'Dashboard data could not be loaded.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setDashboardLoading(false);
+      });
+    return () => controller.abort();
+  }, [role]);
 
   const navigateSection = id => {
     setSearchParams({ section: id }, { replace: true });
@@ -419,7 +895,7 @@ function RoleDashboardContent({ role }) {
         {isPending && role !== 'patient' && (
           <FeatureNotice variant="info">
             <ShieldCheck size={14} aria-hidden="true" />
-            Your account is successfully registered and your mobile number is verified. Your account is currently awaiting Admin approval. You can access your profile while your hospital operations remain restricted.
+            Your account is registered and is awaiting Admin approval. You can access your profile while your hospital operations remain restricted.
           </FeatureNotice>
         )}
         <div className="portal-layout">
@@ -451,7 +927,7 @@ function RoleDashboardContent({ role }) {
             </div>
           </aside>
           <section className="portal-main-content" aria-live="polite">
-            {renderSection(role, section, user, navigateSection, isPending)}
+            {renderSection(role, section, user, navigateSection, isPending || dashboard?.restricted, dashboard, dashboardLoading, dashboardError)}
           </section>
         </div>
       </div>

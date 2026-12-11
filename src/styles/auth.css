@@ -1,5 +1,6 @@
 .auth-page.auth-signup,
-.auth-page.auth-signin {
+.auth-page.auth-signin,
+.auth-page.admin-auth-page {
   display: grid;
   grid-template-columns: minmax(0, 1.15fr) minmax(340px, .85fr);
   min-height: 680px;
@@ -514,7 +515,8 @@
 
 @media (max-width: 900px) {
   .auth-page.auth-signup,
-  .auth-page.auth-signin {
+  .auth-page.auth-signin,
+  .auth-page.admin-auth-page {
     grid-template-columns: minmax(0, 1fr) minmax(280px, .7fr);
   }
 
@@ -540,7 +542,8 @@
 
 @media (max-width: 720px) {
   .auth-page.auth-signup,
-  .auth-page.auth-signin {
+  .auth-page.auth-signin,
+  .auth-page.admin-auth-page {
     display: block;
     min-height: unset;
   }

@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import PendingPatientSignup from '../models/PendingPatientSignup.js';
 import User from '../models/User.js';
+import { resolveRegistrationCatalogValue } from '../utils/registrationCatalog.js';
 import HttpError from '../utils/HttpError.js';
 
 const PASSWORD_ROUNDS = 12;
@@ -54,7 +55,7 @@ async function assertNoExistingUser(email, mobile) {
   }
 }
 
-async function createUser(data, passwordHash) {
+async function createUser(data, passwordHash, roleFields = getRoleFields(data)) {
   const userData = {
     fullName: data.fullName,
     email: data.email.toLowerCase(),
@@ -62,7 +63,7 @@ async function createUser(data, passwordHash) {
     passwordHash,
     role: data.role,
     termsAcceptedAt: data.termsAcceptedAt || new Date(),
-    ...getRoleFields(data),
+    ...roleFields,
   };
 
   try {
@@ -107,8 +108,18 @@ export async function registerUser(data) {
   if (data.role === 'patient') {
     throw new HttpError(400, 'Patient accounts must verify their mobile number before registration.', 'role');
   }
+  const roleFields = getRoleFields(data);
+  if (data.role === 'doctor') {
+    const specialization = await resolveRegistrationCatalogValue('specialization', data.specialization);
+    roleFields.specialization = specialization.name;
+    roleFields.specializationId = specialization.id;
+  } else if (data.role === 'receptionist') {
+    const department = await resolveRegistrationCatalogValue('department', data.department);
+    roleFields.department = department.name;
+    roleFields.departmentId = department.id;
+  }
   const email = data.email.toLowerCase();
   await assertNoExistingUser(email, data.mobile);
   const passwordHash = await bcrypt.hash(data.password, PASSWORD_ROUNDS);
-  return createUser(data, passwordHash);
+  return createUser(data, passwordHash, roleFields);
 }

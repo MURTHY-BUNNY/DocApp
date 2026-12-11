@@ -2,6 +2,7 @@ import { matchedData, validationResult } from 'express-validator';
 import {
   createOrUpdateDoctorProfile,
   getDoctorDirectory,
+  getPublicDoctorAvailability,
   getMyDoctorProfile,
   getPublicDoctorProfile,
   updateMyDoctorProfile,
@@ -93,6 +94,15 @@ export async function getDoctorById(req, res, next) {
   try {
     const doctor = await getPublicDoctorProfile(req.params.id);
     res.status(200).json({ success: true, doctor });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getDoctorAvailability(req, res, next) {
+  try {
+    const availability = await getPublicDoctorAvailability(req.params.id, req.query.date);
+    res.status(200).json({ success: true, availability });
   } catch (error) {
     next(error);
   }

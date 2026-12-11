@@ -16,9 +16,11 @@ export default function DoctorCard({ doctor }) {
           <span>{doctor.experience} years of experience</span>
           {doctor.clinicAddress && <span><MapPin size={14} /> {doctor.clinicAddress}</span>}
           <span>Consultation fee: {doctor.consultationFee}</span>
+          {doctor.availability?.length > 0 && <span>Availability: {doctor.availability.slice(0, 2).map(slot => `${slot.dayOfWeek} ${slot.startTime}–${slot.endTime}`).join(', ')}</span>}
         </div>
         <div className="doctor-actions single">
           <Link className="btn btn-outline" to={`/doctors/${doctor.id}`}>View Profile</Link>
+          <Link className="btn btn-primary" to={`/book/${doctor.id}`}>Book Appointment</Link>
         </div>
       </div>
     </article>

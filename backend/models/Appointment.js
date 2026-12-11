@@ -50,6 +50,10 @@ const appointmentSchema = new mongoose.Schema({
     maxlength: 500,
     required: true,
   },
+  slotKeys: {
+    type: [String],
+    select: false,
+  },
   consultationFee: {
     type: Number,
     min: 0,
@@ -71,15 +75,61 @@ const appointmentSchema = new mongoose.Schema({
     trim: true,
     maxlength: 500,
   },
+  administrativeHistory: [{
+    adminId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+    },
+    action: {
+      type: String,
+      enum: ['cancel'],
+      required: true,
+    },
+    reason: {
+      type: String,
+      trim: true,
+      required: true,
+      maxlength: 500,
+    },
+    previousStatus: {
+      type: String,
+      enum: STATUS_ENUM,
+      required: true,
+    },
+    newStatus: {
+      type: String,
+      enum: STATUS_ENUM,
+      required: true,
+    },
+    createdAt: {
+      type: Date,
+      default: Date.now,
+    },
+  }],
 }, {
   timestamps: true,
   strict: 'throw',
+  toJSON: {
+    transform(_document, returned) {
+      delete returned.slotKeys;
+      return returned;
+    },
+  },
 });
 
 appointmentSchema.index({ patientId: 1, appointmentDate: 1 });
 appointmentSchema.index({ doctorId: 1, appointmentDate: 1 });
 appointmentSchema.index({ patientId: 1, status: 1 });
 appointmentSchema.index({ doctorId: 1, status: 1 });
+appointmentSchema.index(
+  { doctorId: 1, appointmentDate: 1, slotKeys: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { slotKeys: { $exists: true } },
+    name: 'unique_active_appointment_slot',
+  },
+);
 
 const Appointment = mongoose.models.Appointment
   || mongoose.model('Appointment', appointmentSchema);

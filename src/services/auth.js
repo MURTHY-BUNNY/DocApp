@@ -1,6 +1,7 @@
 import apiClient, { ApiClientError } from './apiClient';
 
 let sessionRequest;
+let adminSessionRequest;
 
 export { ApiClientError as AuthApiError };
 
@@ -42,6 +43,48 @@ export async function verifyOtp(body) {
 
 export const resendOtp = body => request('resend-otp', { body });
 
+async function adminRequest(path, { method = 'POST', body, signal } = {}) {
+  const response = await apiClient.request({
+    url: `/admin/auth/${path}`,
+    method,
+    data: body,
+    signal,
+  });
+  if (response.status === 204) return null;
+  const payload = response.data;
+  if (!payload || typeof payload !== 'object') {
+    throw new AuthApiError('The Admin authentication service returned an invalid response.', 'INVALID_RESPONSE', response.status);
+  }
+  return payload;
+}
+
+export async function adminSignIn(body) {
+  const response = await adminRequest('login', { body });
+  adminSessionRequest = undefined;
+  sessionRequest = undefined;
+  return response;
+}
+
+export function getAdminSession() {
+  if (!adminSessionRequest) {
+    const pendingRequest = adminRequest('session', { method: 'GET' });
+    const sharedRequest = pendingRequest.finally(() => {
+      if (adminSessionRequest === sharedRequest) adminSessionRequest = undefined;
+    });
+    adminSessionRequest = sharedRequest;
+  }
+  return adminSessionRequest;
+}
+
+export async function adminSignOut() {
+  try {
+    return await adminRequest('logout');
+  } finally {
+    adminSessionRequest = undefined;
+    sessionRequest = undefined;
+  }
+}
+
 export function getSession() {
   if (!sessionRequest) {
     const pendingRequest = request('session', { method: 'GET' });
@@ -58,10 +101,11 @@ export async function signOut() {
     return await request('signout');
   } finally {
     sessionRequest = undefined;
+    adminSessionRequest = undefined;
   }
 }
 
 export function normalizeRole(role) {
   const normalized = String(role || '').toLowerCase();
-  return ['doctor', 'patient', 'receptionist'].includes(normalized) ? normalized : null;
+  return ['admin', 'doctor', 'patient', 'receptionist'].includes(normalized) ? normalized : null;
 }

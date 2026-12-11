@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import Navbar from './components/Navbar';
 import Footer from './components/Footer';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -14,20 +14,27 @@ import BookAppointment from './pages/BookAppointment';
 import Confirmation from './pages/Confirmation';
 import MyAppointments from './pages/MyAppointments';
 import RoleDashboard from './pages/RoleDashboard';
+import AdminLogin from './pages/AdminLogin';
+import AdminDashboard from './pages/AdminDashboard';
 import './styles/global.css';
 import './styles/portal.css';
 
-export default function App() {
+function AppRoutes() {
+  const location = useLocation();
+  const isAdminPath = location.pathname.startsWith('/admin');
+
   return (
-    <BrowserRouter>
-      <ErrorBoundary>
-        <Navbar />
+    <ErrorBoundary>
+      {!isAdminPath && <Navbar />}
         <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/about" element={<About />} />
           <Route path="/contact" element={<Contact />} />
           <Route path="/signup" element={<Signup />} />
           <Route path="/signin" element={<Login />} />
+          <Route path="/admin/login" element={<AdminLogin />} />
+          <Route path="/admin" element={<Navigate to="/admin/dashboard" replace />} />
+          <Route path="/admin/dashboard" element={<ProtectedRoute allowedRole="admin"><AdminDashboard /></ProtectedRoute>} />
           <Route path="/login" element={<Navigate to="/signin" replace />} />
           <Route path="/doctor/dashboard" element={<RoleDashboard role="doctor" />} />
           <Route path="/receptionist/dashboard" element={<RoleDashboard role="receptionist" />} />
@@ -39,8 +46,15 @@ export default function App() {
           <Route path="/appointments" element={<ProtectedRoute allowedRole="patient"><MyAppointments /></ProtectedRoute>} />
           <Route path="*" element={<NotFound />} />
         </Routes>
-        <Footer />
-      </ErrorBoundary>
+      {!isAdminPath && <Footer />}
+    </ErrorBoundary>
+  );
+}
+
+export default function App() {
+  return (
+    <BrowserRouter>
+      <AppRoutes />
     </BrowserRouter>
   );
 }

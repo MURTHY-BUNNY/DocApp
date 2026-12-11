@@ -33,7 +33,7 @@ export default function ProtectedRoute({ children, allowedRole }) {
     return <main className="dashboard-auth-state" aria-live="polite"><p>Verifying your DocCare session…</p></main>;
   }
   if (session.status === 'unauthenticated') {
-    return <Navigate to="/signin" replace state={{ from: location.pathname }} />;
+    return <Navigate to={allowedRole === 'admin' ? '/admin/login' : '/signin'} replace state={{ from: location.pathname }} />;
   }
   if (session.status === 'forbidden') {
     return <main className="dashboard-auth-state"><section className="dashboard-auth-card"><h1>Account type not authorized</h1><p>Your verified account does not have access to this page.</p><Link className="btn btn-primary" to="/">Return home</Link></section></main>;

@@ -1,3 +1,4 @@
+
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { createServer } from 'node:http';
@@ -19,7 +20,11 @@ before(async () => {
 });
 
 after(async () => {
-  if (server?.listening) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  if (server?.listening) {
+    await new Promise((resolve, reject) =>
+      server.close(error => error ? reject(error) : resolve())
+    );
+  }
 });
 
 test('health endpoint reports the actual disconnected database state', async () => {
@@ -44,6 +49,7 @@ test('root and API information endpoints are available without a database connec
   assert.deepEqual(await api.json(), {
     success: true,
     name: 'DocCare API',
+    documentation: 'GET /api-docs',
     routes: {
       health: 'GET /api/health',
       auth: {
@@ -54,12 +60,42 @@ test('root and API information endpoints are available without a database connec
         verifyOtp: 'POST /api/auth/verify-otp',
         resendOtp: 'POST /api/auth/resend-otp',
       },
+      catalog: {
+        specializations: 'GET /api/catalog/specializations',
+        departments: 'GET /api/catalog/departments',
+      },
       doctors: {
         directory: 'GET /api/doctors',
         profile: 'GET /api/doctors/:id',
+        dashboard: 'GET /api/doctors/dashboard',
         createOrUpdateProfile: 'POST /api/doctors/profile',
         myProfile: 'GET /api/doctors/me',
         updateMyProfile: 'PUT /api/doctors/me',
+      },
+      patients: {
+        dashboard: 'GET /api/patients/dashboard',
+        myProfile: 'GET /api/patients/me',
+        updateMyProfile: 'PUT /api/patients/me',
+        directory: 'GET /api/patients',
+      },
+      receptionists: {
+        dashboard: 'GET /api/receptionists/dashboard',
+        myProfile: 'GET /api/receptionists/me',
+        updateMyProfile: 'PUT /api/receptionists/me',
+      },
+      admin: {
+        login: 'POST /api/admin/auth/login',
+        logout: 'POST /api/admin/auth/logout',
+        session: 'GET /api/admin/auth/session',
+        dashboard: 'GET /api/admin/dashboard',
+        profile: '/api/admin/profile',
+        password: 'PUT /api/admin/password',
+      },
+      clinic: {
+        appointments: '/api/appointments',
+        medicalRecords: '/api/medical-records',
+        prescriptions: '/api/prescriptions',
+        notifications: '/api/notifications',
       },
     },
   });

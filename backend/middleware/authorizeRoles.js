@@ -13,9 +13,17 @@ export default function authorizeRoles(...allowedRoles) {
       return;
     }
     try {
-      const user = await User.findById(req.user.id).select('role accountStatus approvalStatus');
-      if (user && user.role !== req.user.role) {
+      const user = await User.findById(req.user.id).select('role accountStatus approvalStatus authVersion');
+      if (!user) {
+        next(new HttpError(401, 'Authentication token is invalid.', undefined, 'TOKEN_INVALID'));
+        return;
+      }
+      if (user.role !== req.user.role) {
         next(new HttpError(403, 'You are not authorized to access this resource.', undefined, 'ROLE_FORBIDDEN'));
+        return;
+      }
+      if ((user.authVersion ?? 0) !== req.user.authVersion) {
+        next(new HttpError(401, 'Your session has expired. Sign in again to continue.', undefined, 'TOKEN_REVOKED'));
         return;
       }
       if (user?.accountStatus === 'suspended') {
