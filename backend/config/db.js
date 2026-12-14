@@ -1,3 +1,4 @@
+
 import dns from 'node:dns';
 import { isIP } from 'node:net';
 import mongoose from 'mongoose';
@@ -19,16 +20,23 @@ const CONNECTION_OPTIONS = {
   serverSelectionTimeoutMS: 10_000,
   connectTimeoutMS: 10_000,
 };
+
 let connectionAttempt;
 let hasConnectedBefore = false;
 
 mongoose.connection.on('connected', () => {
-  if (hasConnectedBefore) console.info('MongoDB connection restored.');
+  if (hasConnectedBefore) {
+    console.info('MongoDB connection restored.');
+  }
   hasConnectedBefore = true;
 });
 
 mongoose.connection.on('disconnected', () => {
-  if (hasConnectedBefore) console.error('MongoDB disconnected. API requests will be rejected until the database reconnects.');
+  if (hasConnectedBefore) {
+    console.error(
+      'MongoDB disconnected. API requests will be rejected until the database reconnects.'
+    );
+  }
 });
 
 mongoose.connection.on('error', error => {
@@ -42,24 +50,52 @@ function collectNetworkErrors(error) {
 
   while (queue.length) {
     const current = queue.shift();
-    if (!current || typeof current !== 'object' || visited.has(current)) continue;
+
+    if (
+      !current ||
+      typeof current !== 'object' ||
+      visited.has(current)
+    ) {
+      continue;
+    }
+
     visited.add(current);
 
     if (current.code || current.syscall) {
       found.push({
-        code: typeof current.code === 'string' || typeof current.code === 'number' ? String(current.code) : '',
-        syscall: typeof current.syscall === 'string' ? current.syscall : '',
-        name: typeof current.name === 'string' ? current.name : '',
-        codeName: typeof current.codeName === 'string' ? current.codeName : '',
+        code:
+          typeof current.code === 'string' ||
+          typeof current.code === 'number'
+            ? String(current.code)
+            : '',
+        syscall:
+          typeof current.syscall === 'string'
+            ? current.syscall
+            : '',
+        name:
+          typeof current.name === 'string'
+            ? current.name
+            : '',
+        codeName:
+          typeof current.codeName === 'string'
+            ? current.codeName
+            : '',
       });
     }
 
     for (const key of ['cause', 'reason', 'error', 'errors']) {
       const nested = current[key];
-      if (Array.isArray(nested)) queue.push(...nested);
-      else if (nested && typeof nested === 'object') queue.push(nested);
+
+      if (Array.isArray(nested)) {
+        queue.push(...nested);
+      } else if (nested && typeof nested === 'object') {
+        queue.push(nested);
+      }
     }
-    if (current.servers instanceof Map) queue.push(...current.servers.values());
+
+    if (current.servers instanceof Map) {
+      queue.push(...current.servers.values());
+    }
   }
 
   return found;
@@ -67,105 +103,206 @@ function collectNetworkErrors(error) {
 
 export function formatMongoConnectionError(error) {
   const networkErrors = collectNetworkErrors(error);
-  const codes = [...new Set(networkErrors.map(item => item.code).filter(Boolean))];
-  const hasSrvLookupFailure = networkErrors.some(item => item.syscall.toLowerCase() === 'querysrv');
-  const hasDnsFailure = networkErrors.some(item => ['querya', 'queryaaaa', 'querytxt'].includes(item.syscall.toLowerCase()));
-  const hasDnsLookupFailure = hasSrvLookupFailure || hasDnsFailure;
 
-  if (codes.some(code => ['18', '8000'].includes(code)) || networkErrors.some(item => item.codeName === 'AuthenticationFailed')) {
-    return 'MongoDB authentication failed. Verify the Atlas database username and password, and URL-encode special characters in the password. Credentials were not logged.';
+  const codes = [
+    ...new Set(
+      networkErrors
+        .map(item => item.code)
+        .filter(Boolean)
+    ),
+  ];
+
+  const hasSrvLookupFailure = networkErrors.some(
+    item => item.syscall.toLowerCase() === 'querysrv'
+  );
+
+  const hasDnsFailure = networkErrors.some(
+    item =>
+      ['querya', 'queryaaaa', 'querytxt'].includes(
+        item.syscall.toLowerCase()
+      )
+  );
+
+  const hasDnsLookupFailure =
+    hasSrvLookupFailure || hasDnsFailure;
+
+  if (
+    codes.some(code => ['18', '8000'].includes(code)) ||
+    networkErrors.some(
+      item => item.codeName === 'AuthenticationFailed'
+    )
+  ) {
+    return 'MongoDB authentication failed. Verify the Atlas database username and password. Credentials were not logged.';
   }
 
-  if (hasDnsLookupFailure && codes.includes('ECONNREFUSED')) {
-    return 'MongoDB DNS lookup was refused before any Atlas database host could be reached (ECONNREFUSED). Check the configured Node DNS resolver, VPN/proxy, firewall, and whether DNS queries over UDP/TCP port 53 are permitted. A process-local MONGO_DNS_SERVERS override can be used if the OS resolver is unavailable.';
+  if (
+    hasDnsLookupFailure &&
+    codes.includes('ECONNREFUSED')
+  ) {
+    return 'MongoDB DNS lookup was refused. Check DNS resolver, VPN, proxy, firewall, and network connectivity.';
   }
 
-  if (hasSrvLookupFailure && ['ENOTFOUND', 'ENODATA', 'ESERVFAIL'].some(code => codes.includes(code))) {
-    return 'MongoDB Atlas SRV record was not found. Verify the cluster hostname from Atlas → Database → Connect → Drivers → Node.js, and confirm the cluster is available.';
+  if (
+    hasSrvLookupFailure &&
+    ['ENOTFOUND', 'ENODATA', 'ESERVFAIL'].some(
+      code => codes.includes(code)
+    )
+  ) {
+    return 'MongoDB Atlas SRV record was not found. Verify the cluster hostname and availability.';
   }
 
   if (hasDnsLookupFailure) {
-    return 'MongoDB DNS lookup failed before any Atlas database host could be reached. Verify the Atlas cluster hostname and DNS resolver/network connectivity. The connection URI and credentials were not logged.';
+    return 'MongoDB DNS lookup failed. Verify the Atlas hostname and DNS connectivity.';
   }
 
-  if (codes.includes('ECONNREFUSED') || codes.includes('ETIMEDOUT') || codes.includes('ECONNRESET')) {
-    return 'MongoDB hosts could not be reached. Check outbound network access, VPN/firewall rules, and the Atlas Network Access IP allowlist.';
+  if (
+    codes.includes('ECONNREFUSED') ||
+    codes.includes('ETIMEDOUT') ||
+    codes.includes('ECONNRESET')
+  ) {
+    return 'MongoDB hosts could not be reached. Check network access and Atlas IP allowlist.';
   }
 
-  if (error?.name === 'MongoParseError' || error?.name === 'TypeError') {
-    return 'MongoDB connection string could not be parsed. Obtain a fresh URI from Atlas → Database → Connect → Drivers → Node.js, and URL-encode special characters in credentials. The URI and credentials were not logged.';
+  if (
+    error?.name === 'MongoParseError' ||
+    error?.name === 'TypeError'
+  ) {
+    return 'MongoDB connection string could not be parsed. Verify the Atlas driver URI format.';
   }
 
-  const codeSummary = codes.length ? ` (${codes.join(', ')})` : '';
-  return `MongoDB connection failed${codeSummary}. Verify the Atlas cluster is available, credentials are valid, the URI came from Atlas → Database → Connect → Drivers → Node.js, and the current IP is allowed in Atlas Network Access. The URI and credentials were not logged.`;
+  const codeSummary = codes.length
+    ? ` (${codes.join(', ')})`
+    : '';
+
+  return `MongoDB connection failed${codeSummary}. Verify Atlas availability, credentials, and network access.`;
 }
 
 function configureDnsResolvers() {
-  const configuredServers = process.env.MONGO_DNS_SERVERS?.trim();
+  const configuredServers =
+    process.env.MONGO_DNS_SERVERS?.trim();
+
   if (!configuredServers) return;
 
-  const servers = configuredServers.split(',').map(server => server.trim());
+  const servers = configuredServers
+    .split(',')
+    .map(server => server.trim());
+
   if (servers.some(server => !isIP(server))) {
-    throw new Error('MONGO_DNS_SERVERS must be a comma-separated list of DNS server IP addresses.');
+    throw new Error(
+      'MONGO_DNS_SERVERS must be a comma-separated list of DNS server IP addresses.'
+    );
   }
 
   try {
     dns.setServers(servers);
-    console.info(`Using process-local DNS resolver override (${servers.length} server${servers.length === 1 ? '' : 's'}).`);
+
+    console.info(
+      `Using process-local DNS resolver override (${servers.length} server${servers.length === 1 ? '' : 's'}).`
+    );
   } catch {
-    throw new Error('MONGO_DNS_SERVERS could not be applied. Check that it contains valid DNS server IP addresses.');
+    throw new Error(
+      'MONGO_DNS_SERVERS could not be applied. Check the DNS server IP addresses.'
+    );
   }
 }
 
 export function validateMongoUri() {
   let mongoUri = process.env.MONGO_URI?.trim();
-  if (!mongoUri || mongoUri === 'your_mongodb_connection_string') {
-    throw new Error('MONGO_URI is missing. Obtain a connection string from MongoDB Atlas → Database → Connect → Drivers → Node.js and set it in backend/.env.');
+
+  if (
+    !mongoUri ||
+    mongoUri === 'your_mongodb_connection_string'
+  ) {
+    throw new Error(
+      'MONGO_URI is missing. Configure the MongoDB Atlas connection string in your environment.'
+    );
   }
+
   if (!/^mongodb(?:\+srv)?:\/\//i.test(mongoUri)) {
-    throw new Error('MONGO_URI must use mongodb:// or mongodb+srv://. Obtain a fresh URI from MongoDB Atlas → Database → Connect → Drivers → Node.js.');
+    throw new Error(
+      'MONGO_URI must use mongodb:// or mongodb+srv://.'
+    );
   }
 
   let parsedUri;
+
   try {
     parsedUri = new URL(mongoUri);
   } catch {
-    throw new Error('MONGO_URI is malformed. Obtain a fresh URI from MongoDB Atlas → Database → Connect → Drivers → Node.js. The URI was not logged.');
+    throw new Error(
+      'MONGO_URI is malformed. The URI and credentials were not logged.'
+    );
   }
 
   if (parsedUri.hash) {
-    throw new Error('MONGO_URI contains a fragment. URL-encode special characters in the database password and check the Atlas driver URI format.');
+    throw new Error(
+      'MONGO_URI contains a fragment. Check URL-encoded credentials.'
+    );
   }
 
-  if (parsedUri.protocol === 'mongodb+srv:' && parsedUri.port) {
-    throw new Error('MONGO_URI uses mongodb+srv:// and must not specify a port. Copy the Atlas driver URI without adding a port.');
+  if (
+    parsedUri.protocol === 'mongodb+srv:' &&
+    parsedUri.port
+  ) {
+    throw new Error(
+      'MONGO_URI using mongodb+srv:// must not specify a port.'
+    );
+  }
+
+  const DEVELOPMENT_DATABASE = 'test';
+  const TEST_DATABASE = 'doccare_test';
+  const configuredDevelopmentDatabase = process.env.MONGO_DATABASE?.trim();
+  const configuredTestDatabase = process.env.MONGO_TEST_DATABASE?.trim();
+
+  if (!/^[a-z\d_-]+$/i.test(DEVELOPMENT_DATABASE)) {
+    throw new Error('Development database name is invalid.');
+  }
+  if (!/^[a-z\d_-]+$/i.test(TEST_DATABASE)) {
+    throw new Error('Test database name is invalid.');
+  }
+  if (DEVELOPMENT_DATABASE === TEST_DATABASE) {
+    throw new Error('Development and test database names must be different.');
+  }
+  if (
+    configuredDevelopmentDatabase
+    && !/^[a-z\d_-]+$/i.test(configuredDevelopmentDatabase)
+  ) {
+    throw new Error('MONGO_DATABASE must be a simple database name.');
+  }
+  if (
+    configuredTestDatabase
+    && !/^[a-z\d_-]+$/i.test(configuredTestDatabase)
+  ) {
+    throw new Error('MONGO_TEST_DATABASE must be a simple database name.');
+  }
+  if (
+    configuredDevelopmentDatabase
+    && configuredDevelopmentDatabase !== DEVELOPMENT_DATABASE
+  ) {
+    throw new Error('MONGO_DATABASE must be test in development.');
+  }
+  if (
+    configuredTestDatabase
+    && configuredTestDatabase !== TEST_DATABASE
+  ) {
+    throw new Error('MONGO_TEST_DATABASE must be doccare_test in automated tests.');
   }
 
   if (process.env.NODE_ENV === 'test') {
-    const testDatabase = process.env.MONGO_TEST_DATABASE?.trim() || 'doccare_test';
-    if (!/^[a-z\d_-]+$/i.test(testDatabase)) {
-      throw new Error('MONGO_TEST_DATABASE must be a simple database name.');
-    }
-    const developmentDatabase = process.env.MONGO_DATABASE?.trim();
-    if (developmentDatabase && testDatabase === developmentDatabase) {
-      throw new Error('MONGO_TEST_DATABASE must be different from MONGO_DATABASE.');
-    }
-    const configuredDatabase = decodeURIComponent(parsedUri.pathname.slice(1));
-    if (developmentDatabase && testDatabase === configuredDatabase) {
-      throw new Error('Test database selection must not use the development database.');
-    }
-    parsedUri.searchParams.set('authSource', configuredDatabase || 'admin');
-    parsedUri.pathname = `/${testDatabase}`;
+    const configuredDatabase = decodeURIComponent(
+      parsedUri.pathname.slice(1)
+    );
+
+    parsedUri.searchParams.set(
+      'authSource',
+      configuredDatabase || 'admin'
+    );
+
+    parsedUri.pathname = `/${TEST_DATABASE}`;
     mongoUri = parsedUri.toString();
   } else {
-    const developmentDatabase = process.env.MONGO_DATABASE?.trim();
-    if (developmentDatabase) {
-      if (!/^[a-z\d_-]+$/i.test(developmentDatabase)) {
-        throw new Error('MONGO_DATABASE must be a simple database name.');
-      }
-      parsedUri.pathname = `/${developmentDatabase}`;
-      mongoUri = parsedUri.toString();
-    }
+    parsedUri.pathname = `/${DEVELOPMENT_DATABASE}`;
+    mongoUri = parsedUri.toString();
   }
 
   return mongoUri;
@@ -180,12 +317,20 @@ export function disconnectDatabase() {
 }
 
 export default function connectDatabase() {
-  if (isDatabaseConnected()) return Promise.resolve();
-  if (connectionAttempt) return connectionAttempt;
+  if (isDatabaseConnected()) {
+    return Promise.resolve();
+  }
+
+  if (connectionAttempt) {
+    return connectionAttempt;
+  }
 
   const mongoUri = validateMongoUri();
+
   configureDnsResolvers();
-  connectionAttempt = mongoose.connect(mongoUri, CONNECTION_OPTIONS)
+
+  connectionAttempt = mongoose
+    .connect(mongoUri, CONNECTION_OPTIONS)
     .then(async () => {
       await Promise.all([
         User.init(),
@@ -201,13 +346,19 @@ export default function connectDatabase() {
         Department.init(),
         Specialization.init(),
       ]);
-      console.info(`MongoDB Atlas connection established (database: ${mongoose.connection.name}).`);
+
+      console.info(
+        `MongoDB Atlas connection established (database: ${mongoose.connection.name}).`
+      );
     })
     .catch(async error => {
-      const diagnostic = formatMongoConnectionError(error);
+      const diagnostic =
+        formatMongoConnectionError(error);
+
       if (mongoose.connection.readyState !== 0) {
         await mongoose.disconnect().catch(() => {});
       }
+
       throw new Error(diagnostic, { cause: error });
     })
     .finally(() => {
