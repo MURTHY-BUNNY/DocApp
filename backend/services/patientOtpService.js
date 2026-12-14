@@ -253,8 +253,8 @@ export async function verifyPatientSignupOtpChallenge(challengeId, { accessToken
     }
   }
 
-  await consumeChallenge(challenge);
   const user = await registerPatientFromPendingSignup(pendingSignup);
+  await consumeChallenge(challenge);
   await PendingPatientSignup.deleteOne({ _id: pendingSignup._id });
   return user;
 }

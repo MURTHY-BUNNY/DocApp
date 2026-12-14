@@ -63,6 +63,6 @@ router.get(
   sendDoctorValidationErrors,
   getDoctorAvailability,
 );
-router.get('/:id', doctorIdValidation, getDoctorById);
+router.get('/:id', doctorIdValidation, sendDoctorValidationErrors, getDoctorById);
 
 export default router;

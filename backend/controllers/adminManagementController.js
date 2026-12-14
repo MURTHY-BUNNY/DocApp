@@ -232,6 +232,13 @@ async function changeStaffStatus(req, res, next, role, action) {
       if (!user) {
         throw new HttpError(409, 'The staff account changed before this action could be applied.', undefined, 'STAFF_TRANSITION_INVALID');
       }
+      if (role === 'doctor' && action === 'approve') {
+        await DoctorProfile.findOneAndUpdate(
+          { userId: user._id },
+          { $setOnInsert: { userId: user._id } },
+          { upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true },
+        );
+      }
       return {
         user,
         changes: {

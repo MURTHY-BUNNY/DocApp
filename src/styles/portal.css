@@ -961,42 +961,215 @@
   }
 }
 
-@media (max-width: 480px) {
-  .contact-copy,
-  .contact-form,
-  .portal-main-content,
-  .error-boundary-card {
-    padding: 18px;
-  }
 
-  .portal-header {
-    align-items: flex-start;
-    flex-direction: column;
-  }
+/* ── Clinical workflow modals ── */
 
-  .portal-menu-toggle {
-    width: 100%;
-  }
+.portal-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  overflow-y: auto;
+  padding: 24px 16px 48px;
+  background: rgba(15, 23, 42, .55);
+  backdrop-filter: blur(2px);
+}
 
-  .portal-sidebar nav {
+.portal-modal {
+  width: min(600px, 100%);
+  padding: 26px;
+  border: 1px solid #e7eef5;
+  border-radius: 14px;
+  background: white;
+  box-shadow: 0 20px 60px rgba(15, 23, 42, .15);
+}
+
+.portal-modal--wide {
+  width: min(800px, 100%);
+}
+
+.portal-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.portal-modal-header h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: #0f172a;
+  font-size: 18px;
+}
+
+.portal-modal-patient {
+  margin: 0 0 18px;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 13px;
+}
+
+.portal-modal-form {
+  max-width: 100%;
+}
+
+/* Medication fieldset */
+.portal-medications-fieldset {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px;
+  border: 1px solid #dbe4ef;
+  border-radius: 10px;
+}
+
+.portal-medications-fieldset legend {
+  padding: 0 6px;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.portal-medication-entry {
+  padding: 14px;
+  border: 1px solid #e7eef5;
+  border-radius: 9px;
+  background: #fbfdff;
+}
+
+.portal-medication-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.portal-medication-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+/* Prescription medication list (patient view) */
+.portal-medication-list {
+  margin: 6px 0 0;
+  padding: 0 0 0 16px;
+  color: #334155;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.portal-medication-list li {
+  margin-bottom: 2px;
+}
+
+.portal-action-card--stacked {
+  align-items: flex-start;
+}
+
+/* Appointment detail panel */
+.portal-detail-header {
+  margin-bottom: 16px;
+}
+
+.portal-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin: 20px 0;
+}
+
+.portal-detail-card {
+  padding: 16px;
+  border: 1px solid #e7eef5;
+  border-radius: 10px;
+  background: #fbfdff;
+}
+
+.portal-detail-card h3 {
+  margin: 0 0 12px;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: .01em;
+}
+
+.portal-detail-list {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 14px;
+  margin: 0;
+}
+
+.portal-detail-list dt {
+  color: #94a3b8;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .02em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.portal-detail-list dd {
+  margin: 0;
+  color: #0f172a;
+  font-size: 13px;
+}
+
+.portal-clinical-actions {
+  margin-top: 10px;
+}
+
+.portal-clinical-actions h3 {
+  margin: 0 0 12px;
+  color: #334155;
+  font-size: 15px;
+}
+
+.portal-saved-items {
+  margin-top: 24px;
+}
+
+.portal-saved-items h3 {
+  margin: 0 0 10px;
+  color: #334155;
+  font-size: 14px;
+}
+
+.portal-locked-state {
+  padding: 40px 20px;
+  border: 1px dashed #cbd5e1;
+  border-radius: 12px;
+  background: #fbfdff;
+  text-align: center;
+}
+
+.portal-locked-hint {
+  margin-top: 10px;
+  color: #64748b;
+  font-size: 12px;
+}
+
+@media (max-width: 760px) {
+  .portal-detail-grid,
+  .portal-medication-grid {
     grid-template-columns: 1fr;
   }
 
-  .schedule-toolbar {
-    flex-wrap: wrap;
-  }
-
-  .schedule-toolbar strong {
-    order: -1;
-    width: 100%;
-  }
-
-  .directory-controls {
-    flex-direction: column;
-  }
-
-  .pagination .btn {
-    padding: 0 10px;
-    font-size: 12px;
+  .portal-modal {
+    padding: 18px;
   }
 }
+

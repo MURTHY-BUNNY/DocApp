@@ -5,16 +5,19 @@ import {
   Bell,
   CalendarDays,
   ChevronRight,
+  ChevronLeft,
   ClipboardList,
   FileText,
   LayoutDashboard,
   Lock,
+  Plus,
   Search,
   ShieldCheck,
   Stethoscope,
   Trash2,
   Users,
   UserRound,
+  X,
 } from 'lucide-react';
 import ProtectedRoute from '../components/ProtectedRoute';
 import { EmptyState, FeatureNotice, PageIntro } from '../components/PortalUI';
@@ -36,6 +39,9 @@ import {
   updateMyDoctorProfile,
   updateMyReceptionistProfile,
   updatePatientProfile,
+  createMedicalRecord,
+  createPrescription,
+  getAppointmentDetails,
 } from '../services/clinicService';
 
 const DASHBOARDS = {
@@ -111,7 +117,6 @@ function ProfileSection({ user, role }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [doctorProfileExists, setDoctorProfileExists] = useState(role !== 'doctor');
   const [departments, setDepartments] = useState([]);
   const [departmentError, setDepartmentError] = useState('');
   const [form, setForm] = useState({
@@ -137,7 +142,7 @@ function ProfileSection({ user, role }) {
       if (!active) return;
       const nextProfile = { ...user, ...result };
       setProfile(nextProfile);
-      if (role === 'doctor') setDoctorProfileExists(result?.hasPublicProfile === true);
+      if (role === 'doctor') { /* hasPublicProfile tracked by ScheduleSection */ }
       setForm(current => ({
         ...current,
         fullName: nextProfile.fullName || '',
@@ -152,7 +157,7 @@ function ProfileSection({ user, role }) {
       }));
     }).catch(apiError => {
       if (active && role === 'doctor' && apiError.status === 404) {
-        setDoctorProfileExists(false);
+        // No doctor profile yet — ScheduleSection handles this
       } else if (active) {
         setError(apiError.message || 'Profile details could not be loaded.');
       }
@@ -202,7 +207,6 @@ function ProfileSection({ user, role }) {
             shiftTiming: form.shiftTiming,
           });
       setProfile(current => ({ ...current, ...updated }));
-      if (role === 'doctor') setDoctorProfileExists(updated?.hasPublicProfile === true);
       setNotice('Profile saved.');
     } catch (apiError) {
       setError(apiError.message || 'Profile could not be saved.');
@@ -563,11 +567,331 @@ function ScheduleSection() {
   );
 }
 
+const RECORD_TYPES = ['consultation', 'diagnosis', 'prescription', 'lab_report', 'discharge_summary'];
+const ROUTE_OPTIONS = ['oral', 'intravenous', 'intramuscular', 'topical', 'sublingual', 'inhaled', 'other'];
+
+function MedicalRecordModal({ appointment, onClose, onSaved }) {
+  const patientId = appointment.patientId?._id || appointment.patientId;
+  const patientName = appointment.patientId?.fullName || 'Patient';
+
+  const emptyForm = {
+    recordType: 'consultation',
+    title: '',
+    description: '',
+    diagnosis: '',
+    treatmentNotes: '',
+  };
+
+  const [form, setForm] = useState(emptyForm);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  const updateForm = event => {
+    const { name, value } = event.target;
+    setForm(current => ({ ...current, [name]: value }));
+  };
+
+  const handleSubmit = async event => {
+    event.preventDefault();
+    if (!form.title.trim()) { setError('Title is required.'); return; }
+    setSaving(true);
+    setError('');
+    try {
+      const payload = {
+        patientId,
+        appointmentId: appointment._id,
+        recordType: form.recordType,
+        title: form.title.trim(),
+        description: form.description.trim() || undefined,
+        diagnosis: form.diagnosis.trim() || undefined,
+        treatmentNotes: form.treatmentNotes.trim() || undefined,
+      };
+      const result = await createMedicalRecord(payload);
+      onSaved(result.record);
+    } catch (apiError) {
+      setError(apiError.message || 'Medical record could not be saved.');
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="portal-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modal-title-record">
+      <div className="portal-modal">
+        <div className="portal-modal-header">
+          <h2 id="modal-title-record"><FileText size={18} aria-hidden="true" /> Add medical record</h2>
+          <button className="btn btn-outline" type="button" onClick={onClose} aria-label="Close"><X size={16} /></button>
+        </div>
+        <p className="portal-modal-patient">Patient: <strong>{patientName}</strong> · Appointment: {formatAppointmentDate(appointment.appointmentDate)} {appointment.startTime}</p>
+        {error && <FeatureNotice variant="warning">{error}</FeatureNotice>}
+        <form className="portal-form portal-modal-form" onSubmit={handleSubmit}>
+          <label className="form-field">Record type
+            <select name="recordType" value={form.recordType} onChange={updateForm} required>
+              {RECORD_TYPES.map(type => <option key={type} value={type}>{type.replace('_', ' ')}</option>)}
+            </select>
+          </label>
+          <label className="form-field">Title <span aria-hidden="true">*</span>
+            <input name="title" value={form.title} onChange={updateForm} required maxLength={200} placeholder="e.g. Initial consultation" />
+          </label>
+          <label className="form-field">Symptoms / Examination notes
+            <textarea name="description" value={form.description} onChange={updateForm} maxLength={2000} rows={3} placeholder="Observed symptoms and examination findings" />
+          </label>
+          <label className="form-field">Diagnosis
+            <textarea name="diagnosis" value={form.diagnosis} onChange={updateForm} maxLength={1000} rows={2} placeholder="Clinical diagnosis" />
+          </label>
+          <label className="form-field">Treatment plan &amp; follow-up instructions
+            <textarea name="treatmentNotes" value={form.treatmentNotes} onChange={updateForm} maxLength={3000} rows={3} placeholder="Treatment plan, medications recommended, follow-up date" />
+          </label>
+          <div className="portal-form-actions">
+            <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save record'}</button>
+            <button className="btn btn-outline" type="button" onClick={onClose} disabled={saving}>Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function emptyMedication() {
+  return { name: '', dosage: '', frequency: '', duration: '', route: 'oral', instructions: '' };
+}
+
+function PrescriptionModal({ appointment, onClose, onSaved }) {
+  const patientId = appointment.patientId?._id || appointment.patientId;
+  const patientName = appointment.patientId?.fullName || 'Patient';
+
+  const [medications, setMedications] = useState([emptyMedication()]);
+  const [diagnosis, setDiagnosis] = useState('');
+  const [notes, setNotes] = useState('');
+  const [prescriptionDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  const updateMedication = (index, field, value) => {
+    setMedications(current => current.map((med, i) => i === index ? { ...med, [field]: value } : med));
+  };
+
+  const addMedication = () => setMedications(current => [...current, emptyMedication()]);
+  const removeMedication = index => {
+    if (medications.length === 1) return;
+    setMedications(current => current.filter((_, i) => i !== index));
+  };
+
+  const handleSubmit = async event => {
+    event.preventDefault();
+    const filled = medications.filter(med => med.name.trim() && med.dosage.trim() && med.frequency.trim() && med.duration.trim());
+    if (filled.length === 0) { setError('At least one complete medicine entry is required.'); return; }
+    for (const med of filled) {
+      if (!med.name.trim()) { setError('Medicine name is required for all entries.'); return; }
+      if (!med.dosage.trim()) { setError('Dosage is required for all entries.'); return; }
+      if (!med.frequency.trim()) { setError('Frequency is required for all entries.'); return; }
+      if (!med.duration.trim()) { setError('Duration is required for all entries.'); return; }
+    }
+    setSaving(true);
+    setError('');
+    try {
+      const payload = {
+        patientId,
+        appointmentId: appointment._id,
+        medications: filled.map(med => ({
+          name: med.name.trim(),
+          dosage: med.dosage.trim(),
+          frequency: med.frequency.trim(),
+          duration: med.duration.trim(),
+          instructions: med.instructions.trim() || undefined,
+        })),
+        diagnosis: diagnosis.trim() || undefined,
+        notes: notes.trim() || undefined,
+      };
+      const result = await createPrescription(payload);
+      onSaved(result.prescription);
+    } catch (apiError) {
+      setError(apiError.message || 'Prescription could not be saved.');
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="portal-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modal-title-prescription">
+      <div className="portal-modal portal-modal--wide">
+        <div className="portal-modal-header">
+          <h2 id="modal-title-prescription"><ClipboardList size={18} aria-hidden="true" /> Create prescription</h2>
+          <button className="btn btn-outline" type="button" onClick={onClose} aria-label="Close"><X size={16} /></button>
+        </div>
+        <p className="portal-modal-patient">Patient: <strong>{patientName}</strong> · Appointment: {formatAppointmentDate(appointment.appointmentDate)} {appointment.startTime} · Date: {prescriptionDate}</p>
+        {error && <FeatureNotice variant="warning">{error}</FeatureNotice>}
+        <form className="portal-form portal-modal-form" onSubmit={handleSubmit}>
+          <label className="form-field">Diagnosis (optional)
+            <input value={diagnosis} onChange={event => setDiagnosis(event.target.value)} maxLength={1000} placeholder="Diagnosis for this prescription" />
+          </label>
+          <fieldset className="portal-medications-fieldset">
+            <legend>Medicines <span aria-hidden="true">*</span></legend>
+            {medications.map((med, index) => (
+              <div className="portal-medication-entry" key={index}>
+                <div className="portal-medication-header">
+                  <span>Medicine {index + 1}</span>
+                  {medications.length > 1 && (
+                    <button className="btn btn-outline" type="button" onClick={() => removeMedication(index)} aria-label={`Remove medicine ${index + 1}`}><X size={14} /> Remove</button>
+                  )}
+                </div>
+                <div className="portal-medication-grid">
+                  <label className="form-field">Medicine name <span aria-hidden="true">*</span>
+                    <input value={med.name} onChange={e => updateMedication(index, 'name', e.target.value)} required maxLength={200} placeholder="e.g. Amoxicillin 500mg" />
+                  </label>
+                  <label className="form-field">Dosage <span aria-hidden="true">*</span>
+                    <input value={med.dosage} onChange={e => updateMedication(index, 'dosage', e.target.value)} required maxLength={200} placeholder="e.g. 500mg" />
+                  </label>
+                  <label className="form-field">Frequency <span aria-hidden="true">*</span>
+                    <input value={med.frequency} onChange={e => updateMedication(index, 'frequency', e.target.value)} required maxLength={200} placeholder="e.g. Twice daily" />
+                  </label>
+                  <label className="form-field">Duration <span aria-hidden="true">*</span>
+                    <input value={med.duration} onChange={e => updateMedication(index, 'duration', e.target.value)} required maxLength={100} placeholder="e.g. 7 days" />
+                  </label>
+                  <label className="form-field">Route of administration
+                    <select value={med.route} onChange={e => updateMedication(index, 'route', e.target.value)}>
+                      {ROUTE_OPTIONS.map(route => <option key={route} value={route}>{route}</option>)}
+                    </select>
+                  </label>
+                  <label className="form-field">Instructions
+                    <input value={med.instructions} onChange={e => updateMedication(index, 'instructions', e.target.value)} maxLength={1000} placeholder="e.g. Take after meals" />
+                  </label>
+                </div>
+              </div>
+            ))}
+            <button className="btn btn-outline" type="button" onClick={addMedication}><Plus size={14} /> Add another medicine</button>
+          </fieldset>
+          <label className="form-field">Additional notes
+            <textarea value={notes} onChange={event => setNotes(event.target.value)} maxLength={2000} rows={2} placeholder="Pharmacist or patient instructions" />
+          </label>
+          <div className="portal-form-actions">
+            <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save prescription'}</button>
+            <button className="btn btn-outline" type="button" onClick={onClose} disabled={saving}>Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function AppointmentDetailPanel({ appointment, onBack, onRecordSaved, onPrescriptionSaved }) {
+  const [showRecordForm, setShowRecordForm] = useState(false);
+  const [showPrescriptionForm, setShowPrescriptionForm] = useState(false);
+  const [savedRecords, setSavedRecords] = useState([]);
+  const [savedPrescriptions, setSavedPrescriptions] = useState([]);
+
+  const patient = appointment.patientId;
+  const doctor = appointment.doctorId;
+  const isActionable = ['confirmed', 'completed'].includes(appointment.status);
+
+  const handleRecordSaved = record => {
+    setShowRecordForm(false);
+    setSavedRecords(current => [record, ...current]);
+    onRecordSaved(record);
+  };
+
+  const handlePrescriptionSaved = prescription => {
+    setShowPrescriptionForm(false);
+    setSavedPrescriptions(current => [prescription, ...current]);
+    onPrescriptionSaved(prescription);
+  };
+
+  return (
+    <div className="portal-section-content">
+      <div className="portal-detail-header">
+        <button className="btn btn-outline" type="button" onClick={onBack}><ChevronLeft size={16} /> Back to appointments</button>
+      </div>
+      <PageIntro eyebrow="Appointment details" title={`${patient?.fullName || 'Patient'}`} description={`${formatAppointmentDate(appointment.appointmentDate)} · ${appointment.startTime}–${appointment.endTime} · ${appointment.type}`} />
+
+      <div className="portal-detail-grid">
+        <section className="portal-detail-card">
+          <h3>Patient information</h3>
+          <dl className="portal-detail-list">
+            <dt>Name</dt><dd>{patient?.fullName || '—'}</dd>
+            <dt>Email</dt><dd>{patient?.email || '—'}</dd>
+            <dt>Mobile</dt><dd>{patient?.mobile || '—'}</dd>
+          </dl>
+        </section>
+        <section className="portal-detail-card">
+          <h3>Appointment</h3>
+          <dl className="portal-detail-list">
+            <dt>Date</dt><dd>{formatAppointmentDate(appointment.appointmentDate)}</dd>
+            <dt>Time</dt><dd>{appointment.startTime} – {appointment.endTime}</dd>
+            <dt>Type</dt><dd>{appointment.type}</dd>
+            <dt>Status</dt><dd>{appointment.status}</dd>
+            <dt>Doctor</dt><dd>{doctor?.fullName || '—'}</dd>
+            {appointment.reason && <><dt>Reason</dt><dd>{appointment.reason}</dd></>}
+            {appointment.notes && <><dt>Notes</dt><dd>{appointment.notes}</dd></>}
+          </dl>
+        </section>
+      </div>
+
+      {!isActionable && (
+        <FeatureNotice variant="info">
+          Clinical records and prescriptions can only be added to <strong>confirmed</strong> or <strong>completed</strong> appointments.
+        </FeatureNotice>
+      )}
+
+      {isActionable && (
+        <div className="portal-clinical-actions">
+          <h3>Clinical actions</h3>
+          <div className="portal-form-actions">
+            <button className="btn btn-primary" type="button" onClick={() => { setShowRecordForm(true); setShowPrescriptionForm(false); }}>
+              <FileText size={16} /> Add medical record
+            </button>
+            <button className="btn btn-outline" type="button" onClick={() => { setShowPrescriptionForm(true); setShowRecordForm(false); }}>
+              <ClipboardList size={16} /> Create prescription
+            </button>
+          </div>
+        </div>
+      )}
+
+      {savedRecords.length > 0 && (
+        <div className="portal-saved-items">
+          <h3>Records added this session</h3>
+          {savedRecords.map(record => (
+            <article className="portal-action-card" key={record._id}>
+              <FileText aria-hidden="true" />
+              <span><strong>{record.title}</strong><small>{record.recordType} · {formatAppointmentDate(record.createdAt)}</small>{record.diagnosis && <small>{record.diagnosis}</small>}</span>
+            </article>
+          ))}
+        </div>
+      )}
+      {savedPrescriptions.length > 0 && (
+        <div className="portal-saved-items">
+          <h3>Prescriptions added this session</h3>
+          {savedPrescriptions.map(prescription => (
+            <article className="portal-action-card" key={prescription._id}>
+              <ClipboardList aria-hidden="true" />
+              <span><strong>{prescription.diagnosis || 'Prescription'}</strong><small>{prescription.medications.map(m => m.name).join(', ')}</small></span>
+            </article>
+          ))}
+        </div>
+      )}
+
+      {showRecordForm && (
+        <MedicalRecordModal
+          appointment={appointment}
+          onClose={() => setShowRecordForm(false)}
+          onSaved={handleRecordSaved}
+        />
+      )}
+      {showPrescriptionForm && (
+        <PrescriptionModal
+          appointment={appointment}
+          onClose={() => setShowPrescriptionForm(false)}
+          onSaved={handlePrescriptionSaved}
+        />
+      )}
+    </div>
+  );
+}
+
 function AppointmentWorkspace({ role }) {
   const [appointments, setAppointments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [updatingId, setUpdatingId] = useState('');
+  const [selectedAppointment, setSelectedAppointment] = useState(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
 
   useEffect(() => {
     listAppointments({ page: 1, limit: 50 })
@@ -591,12 +915,42 @@ function AppointmentWorkspace({ role }) {
     }
   };
 
+  const openDetail = async appointment => {
+    setLoadingDetail(true);
+    setError('');
+    try {
+      const result = await getAppointmentDetails(appointment._id);
+      setSelectedAppointment(result.appointment);
+    } catch (apiError) {
+      setError(apiError.message || 'Appointment details could not be loaded.');
+    } finally {
+      setLoadingDetail(false);
+    }
+  };
+
+  const handleBack = () => setSelectedAppointment(null);
+
+  const handleRecordSaved = () => {};
+  const handlePrescriptionSaved = () => {};
+
+  if (selectedAppointment) {
+    return (
+      <AppointmentDetailPanel
+        appointment={selectedAppointment}
+        onBack={handleBack}
+        onRecordSaved={handleRecordSaved}
+        onPrescriptionSaved={handlePrescriptionSaved}
+      />
+    );
+  }
+
   return (
     <div className="portal-section-content">
       <PageIntro eyebrow="Workspace" title="Appointment management" description={role === 'doctor'
         ? 'Review your appointment requests and update their status.'
         : 'Review and coordinate appointments for your clinic.'} />
       {error && <FeatureNotice variant="warning">{error}</FeatureNotice>}
+      {loadingDetail && <p role="status">Loading appointment details…</p>}
       {loading ? <p role="status">Loading appointments…</p> : appointments.length === 0 ? (
         <EmptyState icon={CalendarDays} title="No appointments found" description="Appointments will appear here when patients request a visit." />
       ) : (
@@ -620,6 +974,11 @@ function AppointmentWorkspace({ role }) {
                 )}
                 {role === 'doctor' && appointment.status === 'confirmed' && (
                   <button type="button" className="btn btn-outline" disabled={updatingId === appointment._id} onClick={() => changeStatus(appointment, 'completed')}>Complete</button>
+                )}
+                {role === 'doctor' && (
+                  <button type="button" className="btn btn-outline" disabled={loadingDetail} onClick={() => openDetail(appointment)}>
+                    <ChevronRight size={16} /> View
+                  </button>
                 )}
               </article>
             );
@@ -721,9 +1080,21 @@ function RecordsSection() {
           {prescriptions.length === 0 ? <EmptyState icon={ClipboardList} title="No prescriptions yet" description="Prescriptions from your care team will appear here." /> : (
             <div className="portal-action-grid">
               {prescriptions.map(prescription => (
-                <article className="portal-action-card" key={prescription._id}>
+                <article className="portal-action-card portal-action-card--stacked" key={prescription._id}>
                   <ClipboardList aria-hidden="true" />
-                  <span><strong>{prescription.diagnosis || 'Prescription'}</strong><small>{prescription.doctorId?.fullName || 'Care team'} · {formatAppointmentDate(prescription.createdAt)}</small><small>{prescription.medications.map(medication => medication.name).join(', ')}</small></span>
+                  <span>
+                    <strong>{prescription.diagnosis || 'Prescription'}</strong>
+                    <small>{prescription.doctorId?.fullName || 'Care team'} · {formatAppointmentDate(prescription.createdAt)}</small>
+                    <ul className="portal-medication-list">
+                      {prescription.medications.map((medication, idx) => (
+                        <li key={idx}>
+                          <strong>{medication.name}</strong> — {medication.dosage}, {medication.frequency}, {medication.duration}
+                          {medication.instructions && <span> · {medication.instructions}</span>}
+                        </li>
+                      ))}
+                    </ul>
+                    {prescription.notes && <small>{prescription.notes}</small>}
+                  </span>
                 </article>
               ))}
             </div>

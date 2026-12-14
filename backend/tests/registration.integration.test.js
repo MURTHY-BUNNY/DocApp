@@ -10,7 +10,9 @@ import connectDatabase, { disconnectDatabase } from '../config/db.js';
 import PendingPatientSignup from '../models/PendingPatientSignup.js';
 import PatientOtpChallenge from '../models/PatientOtpChallenge.js';
 import User from '../models/User.js';
+import DoctorProfile from '../models/DoctorProfile.js';
 import { hashPatientOtpChallenge } from '../services/patientOtpService.js';
+import { registerPatientFromPendingSignup } from '../services/registrationService.js';
 
 const createdUserIds = [];
 const createdChallengeHashes = [];
@@ -18,6 +20,8 @@ const createdPendingSignupIds = [];
 const previousEnvironment = {
   nodeEnv: process.env.NODE_ENV,
   msg91AuthKey: process.env.MSG91_AUTH_KEY,
+  devTestStaffEmail: process.env.DEV_TEST_STAFF_EMAIL,
+  devTestOtpEnabled: process.env.DEV_TEST_OTP_ENABLED,
 };
 let server;
 let baseUrl;
@@ -134,6 +138,7 @@ before(async () => {
   process.env.CLIENT_URL ||= 'http://localhost:5173';
   process.env.NODE_ENV = 'test';
   process.env.MSG91_AUTH_KEY = 'test-only-msg91-auth-key';
+  process.env.DEV_TEST_OTP_ENABLED = 'true';
   await connectDatabase();
   server = createServer(createApp());
   await new Promise((resolve, reject) => {
@@ -147,6 +152,9 @@ after(async () => {
   if (server?.listening) {
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
+  if (createdUserIds.length) {
+    await DoctorProfile.deleteMany({ userId: { $in: createdUserIds } });
+  }
   if (createdUserIds.length) await User.deleteMany({ _id: { $in: createdUserIds } });
   if (createdChallengeHashes.length) {
     await PatientOtpChallenge.deleteMany({ challengeHash: { $in: createdChallengeHashes } });
@@ -159,36 +167,110 @@ after(async () => {
   else process.env.NODE_ENV = previousEnvironment.nodeEnv;
   if (previousEnvironment.msg91AuthKey === undefined) delete process.env.MSG91_AUTH_KEY;
   else process.env.MSG91_AUTH_KEY = previousEnvironment.msg91AuthKey;
+  if (previousEnvironment.devTestStaffEmail === undefined) delete process.env.DEV_TEST_STAFF_EMAIL;
+  else process.env.DEV_TEST_STAFF_EMAIL = previousEnvironment.devTestStaffEmail;
+  if (previousEnvironment.devTestOtpEnabled === undefined) delete process.env.DEV_TEST_OTP_ENABLED;
+  else process.env.DEV_TEST_OTP_ENABLED = previousEnvironment.devTestOtpEnabled;
 });
 
-test('doctor registration persists a hashed password and pending approval status', async () => {
+test('doctor registration persists a hashed password and pending approval status after OTP verification', async () => {
   const data = registrationData('doctor');
-  const { status, body } = await postSignup(data);
+  process.env.DEV_TEST_STAFF_EMAIL = data.email;
 
-  assert.equal(status, 201);
-  assert.equal(body.success, true);
-  assert.equal(body.user.role, 'doctor');
-  assert.equal(body.user.approvalStatus, 'pending');
-  assert.equal(body.user.registrationNumber, data.registrationNumber);
-  assert.equal(body.user.specialization, data.specialization);
-  assert.equal(body.user.hospital, data.hospital);
-  createdUserIds.push(body.user.id);
-  await assertStoredPasswordIsHashed(body.user.id, data.password, body);
+  // Step 1: signup returns OTP challenge (202), not an account
+  const signup = await postSignup(data);
+  assert.equal(signup.status, 202);
+  assert.equal(signup.body.success, true);
+  assert.equal(signup.body.requiresOtp, true);
+  assert.equal(signup.body.otpMode, 'development-test');
+  assert.match(signup.body.challengeId, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(signup.body.user, undefined); // no account yet
+  assert.ok(!signup.cookie); // no session yet
+  const challengeHash = hashPatientOtpChallenge(signup.body.challengeId);
+  createdChallengeHashes.push(challengeHash);
+
+  // Account must NOT exist yet
+  const earlyUser = await User.findOne({ email: data.email });
+  assert.ok(!earlyUser);
+
+  // Step 2: verify OTP to create account (development-test mode)
+  const verified = await postSignupOtp({
+    challengeId: signup.body.challengeId,
+    testOtp: '1234',
+  }, 'verify-staff-otp');
+  assert.equal(verified.status, 201);
+  assert.equal(verified.body.success, true);
+  assert.equal(verified.body.user.role, 'doctor');
+  assert.equal(verified.body.user.approvalStatus, 'pending');
+  assert.equal(verified.body.user.registrationNumber, data.registrationNumber);
+  assert.equal(verified.body.user.specialization, data.specialization);
+  assert.equal(verified.body.user.hospital, data.hospital);
+  createdUserIds.push(verified.body.user.id);
+  await assertStoredPasswordIsHashed(verified.body.user.id, data.password, verified.body);
+  const profile = await DoctorProfile.findOne({ userId: verified.body.user.id });
+  assert.ok(profile);
+  assert.equal(profile.userId.toString(), verified.body.user.id);
+  assert.equal(await DoctorProfile.countDocuments({ userId: verified.body.user.id }), 1);
 });
 
-test('receptionist registration persists role fields and pending approval status', async () => {
+test('receptionist registration persists role fields and pending approval status after OTP verification', async () => {
   const data = registrationData('receptionist');
-  const { status, body } = await postSignup(data);
+  process.env.DEV_TEST_STAFF_EMAIL = data.email;
 
-  assert.equal(status, 201);
-  assert.equal(body.user.role, 'receptionist');
-  assert.equal(body.user.approvalStatus, 'pending');
-  assert.equal(body.user.employeeId, data.employeeId);
-  assert.equal(body.user.department, data.department);
-  assert.equal(body.user.hospital, data.hospital);
-  assert.equal(body.user.shiftTiming, data.shiftTiming);
-  createdUserIds.push(body.user.id);
-  await assertStoredPasswordIsHashed(body.user.id, data.password, body);
+  // Step 1: signup returns OTP challenge (202)
+  const signup = await postSignup(data);
+  assert.equal(signup.status, 202);
+  assert.equal(signup.body.success, true);
+  assert.equal(signup.body.requiresOtp, true);
+  assert.equal(signup.body.otpMode, 'development-test');
+  assert.match(signup.body.challengeId, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(signup.body.user, undefined);
+  assert.ok(!signup.cookie);
+  createdChallengeHashes.push(hashPatientOtpChallenge(signup.body.challengeId));
+
+  // Account must NOT exist yet
+  const earlyUser = await User.findOne({ email: data.email });
+  assert.ok(!earlyUser);
+
+  // Step 2: verify OTP to create account
+  const verified = await postSignupOtp({
+    challengeId: signup.body.challengeId,
+    testOtp: '1234',
+  }, 'verify-staff-otp');
+  assert.equal(verified.status, 201);
+  assert.equal(verified.body.success, true);
+  assert.equal(verified.body.user.role, 'receptionist');
+  assert.equal(verified.body.user.approvalStatus, 'pending');
+  assert.equal(verified.body.user.employeeId, data.employeeId);
+  assert.equal(verified.body.user.department, data.department);
+  assert.equal(verified.body.user.hospital, data.hospital);
+  assert.equal(verified.body.user.shiftTiming, data.shiftTiming);
+  createdUserIds.push(verified.body.user.id);
+  await assertStoredPasswordIsHashed(verified.body.user.id, data.password, verified.body);
+});
+
+test('patient account persistence is idempotent after a successful signup recovery', async () => {
+  const data = registrationData('patient');
+  const passwordHash = await bcrypt.hash(data.password, 4);
+  const pending = await PendingPatientSignup.create({
+    fullName: data.fullName,
+    email: data.email,
+    mobile: data.mobile,
+    passwordHash,
+    dateOfBirth: data.dateOfBirth,
+    gender: data.gender,
+    termsAcceptedAt: new Date(),
+    expiresAt: new Date(Date.now() + 300000),
+  });
+  createdPendingSignupIds.push(pending._id);
+
+  const first = await registerPatientFromPendingSignup(pending);
+  createdUserIds.push(first._id);
+  const recovered = await registerPatientFromPendingSignup(pending);
+
+  assert.equal(recovered._id.toString(), first._id.toString());
+  assert.equal(await User.countDocuments({ email: data.email }), 1);
+  assert.equal(await User.countDocuments({ mobile: data.mobile }), 1);
 });
 
 test('patient signup creates no account until MSG91 verifies the bound mobile number', async () => {

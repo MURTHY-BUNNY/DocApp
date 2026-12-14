@@ -112,10 +112,33 @@ async function createRegisteredUser(role) {
     return { data, user };
   }
 
-  const result = await postSignup(data);
-  assert.equal(result.status, 201);
-  createdUserIds.push(result.body.user.id);
-  return { data, user: result.body.user };
+  // Doctor and Receptionist: create directly in DB (signup now requires OTP via HTTP)
+  const roleFields = role === 'doctor'
+    ? {
+      registrationNumber: data.registrationNumber,
+      specialization: data.specialization,
+      qualifications: data.qualifications,
+      experience: data.experience,
+      hospitalName: data.hospital,
+    }
+    : {
+      employeeId: data.employeeId,
+      department: data.department,
+      hospitalName: data.hospital,
+      shiftTiming: data.shiftTiming,
+    };
+  const user = await User.create({
+    fullName: data.fullName,
+    email: data.email,
+    mobile: data.mobile,
+    passwordHash: await bcrypt.hash(data.password, 4),
+    role,
+    termsAcceptedAt: new Date(),
+    approvalStatus: 'pending',
+    ...roleFields,
+  });
+  createdUserIds.push(user.id);
+  return { data, user };
 }
 
 async function createApprovedStaff(role = 'doctor') {
@@ -126,6 +149,26 @@ async function createApprovedStaff(role = 'doctor') {
   );
   assert.equal(update.modifiedCount, 1);
   return created;
+}
+
+// Complete staff login (password + OTP) using development test OTP mode.
+// Requires DEV_TEST_OTP_ENABLED=true and DEV_TEST_STAFF_EMAIL set to data.email.
+async function staffSignInWithOtp(data) {
+  const challengeResponse = await postLogin({
+    role: data.role || 'doctor',
+    email: data.email,
+    password: data.password,
+    rememberMe: data.rememberMe,
+  }, 'signin');
+  assert.equal(challengeResponse.status, 200, `staffSignInWithOtp: login step status ${challengeResponse.status}`);
+  assert.equal(challengeResponse.body.requiresOtp, true, 'staffSignInWithOtp: expected requiresOtp');
+  assert.equal(challengeResponse.body.otpMode, 'development-test', 'staffSignInWithOtp: expected development-test otpMode');
+
+  const otpResponse = await postOtp({
+    challengeId: challengeResponse.body.challengeId,
+    testOtp: '1234',
+  }, 'verify-staff-otp');
+  return { status: otpResponse.status, body: otpResponse.body, cookie: otpResponse.cookie };
 }
 
 function makeAuthTestServer() {
@@ -154,6 +197,9 @@ before(async () => {
   process.env.JWT_EXPIRES_IN = '15m';
   process.env.MSG91_WIDGET_ID ||= 'test-widget-id';
   process.env.MSG91_WIDGET_PUBLIC_TOKEN ||= 'test-domain-restricted-widget-token';
+  // Enable development test OTP for staff so integration tests can complete
+  // the two-factor staff login flow without hitting MSG91.
+  process.env.DEV_TEST_OTP_ENABLED = 'true';
   await connectDatabase();
 
   apiServer = createServer(createApp());
@@ -188,12 +234,8 @@ after(async () => {
 
 test('approved doctor can sign in through the frontend-compatible /signin route', async () => {
   const { data } = await createApprovedStaff('doctor');
-  const result = await postLogin({
-    role: 'doctor',
-    email: data.email,
-    password: data.password,
-    rememberMe: true,
-  }, 'signin');
+  process.env.DEV_TEST_STAFF_EMAIL = data.email;
+  const result = await staffSignInWithOtp({ ...data, role: 'doctor', rememberMe: true });
 
   assert.equal(result.status, 200);
   assert.equal(result.body.success, true);
@@ -217,11 +259,8 @@ test('approved doctor can sign in through the frontend-compatible /signin route'
 
 test('approved receptionist can sign in and restore their session', async () => {
   const { data } = await createApprovedStaff('receptionist');
-  const login = await postLogin({
-    role: 'receptionist',
-    email: data.email,
-    password: data.password,
-  }, 'signin');
+  process.env.DEV_TEST_STAFF_EMAIL = data.email;
+  const login = await staffSignInWithOtp({ ...data, role: 'receptionist' });
   assert.equal(login.status, 200);
   assert.equal(login.body.authenticated, true);
   assert.equal(login.body.user.role, 'receptionist');
@@ -235,11 +274,8 @@ test('approved receptionist can sign in and restore their session', async () => 
 
 test('doctor session is cleared when approval is revoked and logout clears the cookie', async () => {
   const { data, user } = await createApprovedStaff();
-  const login = await postLogin({
-    role: 'doctor',
-    email: data.email,
-    password: data.password,
-  }, 'signin');
+  process.env.DEV_TEST_STAFF_EMAIL = data.email;
+  const login = await staffSignInWithOtp({ ...data, role: 'doctor' });
   const cookie = login.cookie.split(';', 1)[0];
 
   await User.updateOne({ _id: user.id }, { $set: { approvalStatus: 'rejected' } });
@@ -280,11 +316,26 @@ test('incorrect password and unknown account return the same credential error', 
   assert.equal(unknown.cookie, null);
 });
 
-test('pending Doctor and Receptionist accounts can sign in with restricted access', async () => {
+test('pending Doctor and Receptionist accounts can sign in with restricted access after OTP', async () => {
   for (const role of ['doctor', 'receptionist']) {
     const { data } = await createRegisteredUser(role);
-    const result = await postLogin({ role, email: data.email, password: data.password });
+    // Must set before login so challenge is created in development-test mode
+    process.env.DEV_TEST_STAFF_EMAIL = data.email;
 
+    // Step 1: password check → OTP challenge
+    const challengeResult = await postLogin({ role, email: data.email, password: data.password });
+    assert.equal(challengeResult.status, 200);
+    assert.equal(challengeResult.body.success, true);
+    assert.equal(challengeResult.body.authenticated, false);
+    assert.equal(challengeResult.body.requiresOtp, true);
+    assert.match(challengeResult.body.challengeId, /^[A-Za-z0-9_-]{43}$/);
+    assert.equal(challengeResult.cookie, null);
+
+    // Step 2: complete OTP → session issued
+    const result = await postOtp({
+      challengeId: challengeResult.body.challengeId,
+      testOtp: '1234',
+    }, 'verify-staff-otp');
     assert.equal(result.status, 200);
     assert.equal(result.body.success, true);
     assert.equal(result.body.authenticated, true);
@@ -359,10 +410,31 @@ test('Admin authentication is separate, Admin-only, and password changes revoke 
   assert.equal((await dashboard.json()).success, true);
 
   const doctorRegistration = registrationData('doctor');
-  const doctorSignup = await postSignup(doctorRegistration);
-  assert.equal(doctorSignup.status, 201);
-  const doctorId = doctorSignup.body.user.id;
+  // Create doctor directly (signup now requires OTP)
+  const doctorUser = await User.create({
+    fullName: doctorRegistration.fullName,
+    email: doctorRegistration.email,
+    mobile: doctorRegistration.mobile,
+    passwordHash: await bcrypt.hash(doctorRegistration.password, 4),
+    role: 'doctor',
+    termsAcceptedAt: new Date(),
+    approvalStatus: 'pending',
+    registrationNumber: doctorRegistration.registrationNumber,
+    specialization: doctorRegistration.specialization,
+    qualifications: doctorRegistration.qualifications,
+    experience: doctorRegistration.experience,
+    hospitalName: doctorRegistration.hospital,
+  });
+  const doctorId = doctorUser.id;
   createdUserIds.push(doctorId);
+
+  const pendingList = await fetch(`${baseUrl}/api/admin/doctors?approvalStatus=pending`, {
+    headers: { Cookie: cookie },
+  });
+  assert.equal(pendingList.status, 200);
+  const pendingBody = await pendingList.json();
+  assert.equal(pendingBody.success, true);
+  assert.ok(pendingBody.users.some(user => user._id === doctorId));
 
   const approval = await fetch(`${baseUrl}/api/admin/doctors/${doctorId}/approve`, {
     method: 'POST',
@@ -370,6 +442,13 @@ test('Admin authentication is separate, Admin-only, and password changes revoke 
   });
   assert.equal(approval.status, 200);
   assert.equal((await approval.json()).user.approvalStatus, 'approved');
+
+  const approvedList = await fetch(`${baseUrl}/api/admin/doctors?approvalStatus=approved`, {
+    headers: { Cookie: cookie },
+  });
+  assert.equal(approvedList.status, 200);
+  const approvedBody = await approvedList.json();
+  assert.ok(approvedBody.users.some(user => user._id === doctorId));
 
   const specializationName = `Admin Test ${suffix}`;
   const specializationResponse = await fetch(`${baseUrl}/api/admin/specializations`, {
@@ -401,11 +480,8 @@ test('Admin authentication is separate, Admin-only, and password changes revoke 
   await Specialization.deleteOne({ _id: specialization._id });
   createdSpecializationIds.splice(createdSpecializationIds.indexOf(specialization._id), 1);
 
-  const doctorLogin = await postLogin({
-    role: 'doctor',
-    email: doctorRegistration.email,
-    password: doctorRegistration.password,
-  });
+  process.env.DEV_TEST_STAFF_EMAIL = doctorRegistration.email;
+  const doctorLogin = await staffSignInWithOtp({ ...doctorRegistration, role: 'doctor' });
   const doctorCookie = doctorLogin.cookie.split(';', 1)[0];
   const suspension = await fetch(`${baseUrl}/api/admin/doctors/${doctorId}/suspend`, {
     method: 'POST',
@@ -459,7 +535,8 @@ test('Admin authentication is separate, Admin-only, and password changes revoke 
 
 test('session refresh reflects changed approval status', async () => {
   const { data, user } = await createRegisteredUser('doctor');
-  const login = await postLogin({ role: 'doctor', email: data.email, password: data.password });
+  process.env.DEV_TEST_STAFF_EMAIL = data.email;
+  const login = await staffSignInWithOtp({ ...data, role: 'doctor' });
   assert.equal(login.status, 200);
   assert.equal(login.body.requiresApproval, true);
   assert.equal(login.body.user.approvalStatus, 'pending');

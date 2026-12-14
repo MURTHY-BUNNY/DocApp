@@ -33,7 +33,7 @@ export function createApp() {
   app.use(helmet());
   app.use(cors({
     origin: (origin, callback) => {
-      callback(null, !origin || origin === clientOrigin);
+      callback(null, origin === clientOrigin);
     },
     credentials: true,
   }));

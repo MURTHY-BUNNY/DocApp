@@ -87,7 +87,9 @@ function directoryPipeline(filters, { page, limit }) {
     'user.approvalStatus': 'approved',
     'user.accountStatus': { $in: ['active', null] },
   };
-  const profileMatch = {};
+  const profileMatch = {
+    consultationFee: { $exists: true, $ne: null, $gte: 0 },
+  };
 
   if (filters.search) {
     userMatch['user.fullName'] = { $regex: escapeRegex(filters.search), $options: 'i' };
@@ -165,6 +167,7 @@ const publicDoctorMatch = {
   'user.role': 'doctor',
   'user.approvalStatus': 'approved',
   'user.accountStatus': { $in: ['active', null] },
+  consultationFee: { $exists: true, $ne: null, $gte: 0 },
 };
 
 function publicDoctorPipeline(profileMatch) {

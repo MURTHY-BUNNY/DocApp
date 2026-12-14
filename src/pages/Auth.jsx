@@ -7,9 +7,11 @@ import {
   registerAccount,
   resendOtp,
   resendSignupOtp,
+  resendStaffSignupOtp,
   signIn,
   verifyOtp,
   verifySignupOtp,
+  verifyStaffSignupOtp,
 } from '../services/auth';
 import {
   destroyMsg91Widget,
@@ -306,6 +308,49 @@ export function Signup() {
     }
   }, [finalizePatientSignup]);
 
+  const finalizeStaffSignup = useCallback(async verification => {
+    if (signupCompletionLockRef.current) return;
+    signupCompletionLockRef.current = true;
+    setSubmitting(true);
+    setNotice(null);
+    try {
+      const response = await verifyStaffSignupOtp(verification);
+      if (response.success !== true) throw new Error('Staff registration could not be completed.');
+      setNotice({
+        type: 'success',
+        message: 'Your account has been created successfully. It is awaiting Admin approval before you can access your dashboard.',
+      });
+      setOtpChallenge(null);
+      setOtp('');
+    } catch (error) {
+      setOtpStatus(verification.testOtp ? 'sent' : 'error');
+      setNotice({ type: 'error', message: error.message });
+    } finally {
+      signupCompletionLockRef.current = false;
+      signupVerificationLockRef.current = false;
+      setSubmitting(false);
+    }
+  }, []);
+
+  const completeStaffSignup = useCallback(async (providerResponse, challengeId) => {
+    if (signupCompletionLockRef.current) return;
+    const providerToken = providerResponse?.type === 'success' && typeof providerResponse.message === 'string'
+      ? providerResponse.message
+      : null;
+    if (!providerToken) {
+      signupVerificationLockRef.current = false;
+      setSubmitting(false);
+      setOtpStatus('error');
+      setNotice({ type: 'error', message: 'MSG91 did not return a valid verification token.' });
+      return;
+    }
+    try {
+      await finalizeStaffSignup({ challengeId, accessToken: providerToken });
+    } finally {
+      signupVerificationLockRef.current = false;
+    }
+  }, [finalizeStaffSignup]);
+
   useEffect(() => {
     if (!otpChallenge || secondsRemaining <= 0) return undefined;
     const timer = window.setTimeout(() => setSecondsRemaining(seconds => Math.max(0, seconds - 1)), 1000);
@@ -341,7 +386,7 @@ export function Signup() {
       initializeMsg91Widget({
         ...otpChallenge.widget,
         success: data => {
-          if (active) void completePatientSignup(data, otpChallenge.id);
+          if (active) void (role === 'patient' ? completePatientSignup(data, otpChallenge.id) : completeStaffSignup(data, otpChallenge.id));
         },
         failure: onWidgetFailure,
       }).then(instanceId => {
@@ -393,14 +438,10 @@ export function Signup() {
       delete registrationData.confirmPassword;
       const response = await registerAccount(registrationData);
       if (response.success === false) throw new Error(response.message || 'Registration was not accepted.');
-      if (role === 'patient') {
+      if (role === 'patient' || role === 'doctor' || role === 'receptionist') {
         const isDevelopmentTestMode = response.otpMode === 'development-test';
-        const isMsg91Mode = response.otpMode === 'msg91';
-        if (response.requiresOtp !== true
-          || !response.challengeId
-          || (isDevelopmentTestMode && response.widget)
-          || (!isDevelopmentTestMode && (!isMsg91Mode || !response.widget))) {
-          throw new Error('The authentication service did not return a patient signup verification challenge.');
+        if (response.requiresOtp !== true || !response.challengeId) {
+          throw new Error('The authentication service did not return a registration verification challenge.');
         }
         setOtpChallenge({
           id: response.challengeId,
@@ -451,7 +492,11 @@ export function Signup() {
     }
     setErrors({});
     if (otpChallenge.otpMode === 'development-test') {
-      await finalizePatientSignup({ challengeId: otpChallenge.id, testOtp: otp });
+      if (role === 'patient') {
+        await finalizePatientSignup({ challengeId: otpChallenge.id, testOtp: otp });
+      } else {
+        await finalizeStaffSignup({ challengeId: otpChallenge.id, testOtp: otp });
+      }
       return;
     }
     signupVerificationLockRef.current = true;
@@ -476,7 +521,9 @@ export function Signup() {
     setSubmitting(true);
     setNotice(null);
     try {
-      const response = await resendSignupOtp({ challengeId: otpChallenge.id });
+      const response = await (role === 'patient'
+        ? resendSignupOtp({ challengeId: otpChallenge.id })
+        : resendStaffSignupOtp({ challengeId: otpChallenge.id, purpose: 'staff-signup' }));
       if (response.success === false) throw new Error(response.message || 'A new verification code could not be sent.');
       setSecondsRemaining(timerSeconds(response.expiresInSeconds, 300));
       const resendDelay = timerSeconds(response.resendAfterSeconds, 30, true);

@@ -51,7 +51,6 @@ const doctorProfileSchema = new mongoose.Schema({
   },
   consultationFee: {
     type: Number,
-    required: true,
     min: 0,
   },
   about: {

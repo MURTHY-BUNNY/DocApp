@@ -43,6 +43,9 @@ export async function verifyOtp(body) {
 
 export const resendOtp = body => request('resend-otp', { body });
 
+export const verifyStaffSignupOtp = body => request('signup/verify-staff-otp', { body });
+export const resendStaffSignupOtp = body => request('signup/resend-staff-otp', { body });
+
 async function adminRequest(path, { method = 'POST', body, signal } = {}) {
   const response = await apiClient.request({
     url: `/admin/auth/${path}`,

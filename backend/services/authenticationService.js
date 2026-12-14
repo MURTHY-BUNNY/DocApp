@@ -1,8 +1,8 @@
 import bcrypt from 'bcryptjs';
 import User from '../models/User.js';
 import HttpError from '../utils/HttpError.js';
-import { signAccessToken } from '../utils/jwt.js';
 import { createPatientOtpChallenge } from './patientOtpService.js';
+import { createStaffLoginOtpChallenge } from './staffOtpService.js';
 
 const INVALID_CREDENTIALS_MESSAGE = 'Email or password is incorrect.';
 
@@ -20,30 +20,15 @@ export async function authenticateUser(data) {
     if (user.accountStatus !== 'active') {
       throw new HttpError(403, 'This account is not active. Contact DocCare support.', undefined, 'ACCOUNT_INACTIVE');
     }
-
     return createPatientOtpChallenge(user);
   }
 
   if (user.accountStatus === 'suspended') {
-    throw new HttpError(
-      403,
-      'This account has been suspended. Contact DocCare support.',
-      undefined,
-      'ACCOUNT_SUSPENDED',
-    );
+    throw new HttpError(403, 'This account has been suspended. Contact DocCare support.', undefined, 'ACCOUNT_SUSPENDED');
   }
   if (user.approvalStatus === 'rejected') {
-    throw new HttpError(
-      403,
-      'This account has been rejected. Contact DocCare support.',
-      undefined,
-      'ACCOUNT_REJECTED',
-    );
+    throw new HttpError(403, 'This account has been rejected. Contact DocCare support.', undefined, 'ACCOUNT_REJECTED');
   }
 
-  return {
-    token: signAccessToken(user),
-    user,
-    requiresApproval: user.approvalStatus === 'pending',
-  };
+  return createStaffLoginOtpChallenge(user);
 }

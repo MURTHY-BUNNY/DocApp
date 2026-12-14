@@ -117,7 +117,7 @@ function configureDnsResolvers() {
   }
 }
 
-function validateMongoUri() {
+export function validateMongoUri() {
   let mongoUri = process.env.MONGO_URI?.trim();
   if (!mongoUri || mongoUri === 'your_mongodb_connection_string') {
     throw new Error('MONGO_URI is missing. Obtain a connection string from MongoDB Atlas → Database → Connect → Drivers → Node.js and set it in backend/.env.');
@@ -146,12 +146,26 @@ function validateMongoUri() {
     if (!/^[a-z\d_-]+$/i.test(testDatabase)) {
       throw new Error('MONGO_TEST_DATABASE must be a simple database name.');
     }
-    const configuredDatabase = decodeURIComponent(parsedUri.pathname.slice(1));
-    if (!parsedUri.searchParams.has('authSource')) {
-      parsedUri.searchParams.set('authSource', configuredDatabase || 'admin');
+    const developmentDatabase = process.env.MONGO_DATABASE?.trim();
+    if (developmentDatabase && testDatabase === developmentDatabase) {
+      throw new Error('MONGO_TEST_DATABASE must be different from MONGO_DATABASE.');
     }
+    const configuredDatabase = decodeURIComponent(parsedUri.pathname.slice(1));
+    if (developmentDatabase && testDatabase === configuredDatabase) {
+      throw new Error('Test database selection must not use the development database.');
+    }
+    parsedUri.searchParams.set('authSource', configuredDatabase || 'admin');
     parsedUri.pathname = `/${testDatabase}`;
     mongoUri = parsedUri.toString();
+  } else {
+    const developmentDatabase = process.env.MONGO_DATABASE?.trim();
+    if (developmentDatabase) {
+      if (!/^[a-z\d_-]+$/i.test(developmentDatabase)) {
+        throw new Error('MONGO_DATABASE must be a simple database name.');
+      }
+      parsedUri.pathname = `/${developmentDatabase}`;
+      mongoUri = parsedUri.toString();
+    }
   }
 
   return mongoUri;
@@ -187,7 +201,7 @@ export default function connectDatabase() {
         Department.init(),
         Specialization.init(),
       ]);
-      console.info('MongoDB Atlas connection established.');
+      console.info(`MongoDB Atlas connection established (database: ${mongoose.connection.name}).`);
     })
     .catch(async error => {
       const diagnostic = formatMongoConnectionError(error);

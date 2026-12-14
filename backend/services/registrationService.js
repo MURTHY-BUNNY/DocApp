@@ -100,7 +100,20 @@ export async function registerPatientFromPendingSignup(pendingSignup) {
     gender: pendingSignup.gender,
     termsAcceptedAt: pendingSignup.termsAcceptedAt,
   };
-  await assertNoExistingUser(data.email, data.mobile);
+  const existing = await User.findOne({
+    $or: [{ email: data.email }, { mobile: data.mobile }],
+  }).select('+passwordHash');
+  if (existing) {
+    const isExactRecovery = existing.role === 'patient'
+      && existing.email === data.email
+      && existing.mobile === data.mobile
+      && existing.passwordHash === pendingSignup.passwordHash;
+    if (isExactRecovery) return existing;
+    if (existing.email === data.email) {
+      throw new HttpError(409, 'An account with this email address already exists.', 'email');
+    }
+    throw new HttpError(409, 'An account with this mobile number already exists.', 'mobile');
+  }
   return createUser(data, pendingSignup.passwordHash);
 }
 

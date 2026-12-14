@@ -46,6 +46,21 @@ export async function listPrescriptions(params = {}) {
   return response.data;
 }
 
+export async function createMedicalRecord(payload) {
+  const response = await apiClient.post('/medical-records', payload);
+  return response.data;
+}
+
+export async function createPrescription(payload) {
+  const response = await apiClient.post('/prescriptions', payload);
+  return response.data;
+}
+
+export async function getAppointmentDetails(id) {
+  const response = await apiClient.get(`/appointments/${id}`);
+  return response.data;
+}
+
 export async function listNotifications(params = {}) {
   const response = await apiClient.get('/notifications', { params });
   return response.data;

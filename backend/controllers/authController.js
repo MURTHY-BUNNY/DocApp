@@ -6,7 +6,12 @@ import {
   verifyPatientOtpChallenge,
   verifyPatientSignupOtpChallenge,
 } from '../services/patientOtpService.js';
-import { registerUser } from '../services/registrationService.js';
+import {
+  authorizeStaffOtpResend,
+  createStaffSignupOtpChallenge,
+  verifyStaffLoginOtpChallenge,
+  verifyStaffSignupOtpChallenge,
+} from '../services/staffOtpService.js';
 import User from '../models/User.js';
 import {
   AUTH_COOKIE_NAME,
@@ -68,6 +73,7 @@ export async function signup(req, res, next) {
 
   try {
     const data = matchedData(req, { locations: ['body'] });
+
     if (data.role === 'patient') {
       const challenge = await createPatientSignupOtpChallenge(data);
       res.status(202).json({
@@ -78,16 +84,18 @@ export async function signup(req, res, next) {
       return;
     }
 
-    const user = await registerUser(data);
-    const message = user.role === 'doctor' || user.role === 'receptionist'
-      ? 'Your registration has been submitted successfully. Your account is awaiting administrative approval.'
-      : 'Your registration has been submitted successfully.';
+    if (data.role === 'doctor' || data.role === 'receptionist') {
+      const challenge = await createStaffSignupOtpChallenge(data);
+      res.status(202).json({
+        success: true,
+        message: 'Verify your mobile number to complete registration.',
+        ...challenge,
+      });
+      return;
+    }
 
-    res.status(201).json({
-      success: true,
-      message,
-      user: toPublicUser(user),
-    });
+    // Fallback — should not be reached given validation, but kept for safety
+    res.status(400).json({ success: false, message: 'Invalid role.' });
   } catch (error) {
     next(error);
   }
@@ -114,6 +122,34 @@ export async function verifyPatientSignupOtp(req, res, next) {
     res.status(201).json({
       success: true,
       message: 'Your patient account has been created. You can now sign in.',
+      user: toPublicUser(user),
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function verifyStaffSignupOtp(req, res, next) {
+  const validationErrors = validationResult(req);
+  if (!validationErrors.isEmpty()) {
+    res.status(400).json({
+      success: false,
+      message: 'The staff signup verification details are invalid.',
+      code: 'OTP_REQUEST_INVALID',
+      errors: validationErrors.array().map(error => ({
+        field: error.path,
+        message: error.msg,
+      })),
+    });
+    return;
+  }
+
+  try {
+    const { challengeId, accessToken, testOtp } = matchedData(req, { locations: ['body'] });
+    const user = await verifyStaffSignupOtpChallenge(challengeId, { accessToken, testOtp });
+    res.status(201).json({
+      success: true,
+      message: 'Your account has been created. It is awaiting Admin approval before you can access your dashboard.',
       user: toPublicUser(user),
     });
   } catch (error) {
@@ -152,6 +188,8 @@ export async function login(req, res, next) {
       return;
     }
 
+    // This branch is retained for any future non-OTP roles, but should not be
+    // reached for patient/doctor/receptionist with the current implementation.
     const { token, user, requiresApproval } = authentication;
     const cookieOptions = {
       httpOnly: true,
@@ -218,6 +256,52 @@ export async function verifyPatientOtp(req, res, next) {
         email: user.email,
         mobile: user.mobile,
         role: user.role,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function verifyStaffLoginOtp(req, res, next) {
+  const validationErrors = validationResult(req);
+  if (!validationErrors.isEmpty()) {
+    res.status(400).json({
+      success: false,
+      message: 'The staff verification details are invalid.',
+      code: 'OTP_REQUEST_INVALID',
+      errors: validationErrors.array().map(error => ({
+        field: error.path,
+        message: error.msg,
+      })),
+    });
+    return;
+  }
+
+  try {
+    const { challengeId, accessToken, testOtp } = matchedData(req, { locations: ['body'] });
+    const { token, user, requiresApproval } = await verifyStaffLoginOtpChallenge(
+      challengeId,
+      { accessToken, testOtp },
+    );
+
+    res.cookie(AUTH_COOKIE_NAME, token, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/',
+    });
+    res.status(200).json({
+      success: true,
+      authenticated: true,
+      requiresApproval,
+      user: {
+        id: user.id,
+        fullName: user.fullName,
+        email: user.email,
+        mobile: user.mobile,
+        role: user.role,
+        approvalStatus: user.approvalStatus,
       },
     });
   } catch (error) {
@@ -325,6 +409,33 @@ export async function resendPatientSignupOtp(req, res, next) {
   try {
     const { challengeId } = matchedData(req, { locations: ['body'] });
     const challenge = await authorizePatientOtpResend(challengeId, 'signup');
+    res.status(200).json({
+      success: true,
+      ...challenge,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function resendStaffOtp(req, res, next) {
+  const validationErrors = validationResult(req);
+  if (!validationErrors.isEmpty()) {
+    res.status(400).json({
+      success: false,
+      message: 'The staff verification session is invalid.',
+      code: 'OTP_REQUEST_INVALID',
+      errors: validationErrors.array().map(error => ({
+        field: error.path,
+        message: error.msg,
+      })),
+    });
+    return;
+  }
+
+  try {
+    const { challengeId, purpose } = matchedData(req, { locations: ['body'] });
+    const challenge = await authorizeStaffOtpResend(challengeId, purpose);
     res.status(200).json({
       success: true,
       ...challenge,
