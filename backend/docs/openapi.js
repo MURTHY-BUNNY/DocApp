@@ -1928,6 +1928,45 @@ const paths = {
     },
   },
 
+  '/api/admin/doctors/{id}/profile': {
+    delete: {
+      tags: ['Admin – Doctor Management'],
+      summary: 'Delete a doctor profile only',
+      description:
+        'Requires an authenticated Admin account. Deletes only the matching MongoDB DoctorProfile document. ' +
+        'The linked Doctor User account remains unchanged and is not deleted.',
+      operationId: 'deleteDoctorProfile',
+      security: [{ bearerAuth: [] }],
+      parameters: [{ $ref: '#/components/parameters/mongoId' }],
+      responses: {
+        200: {
+          description: 'DoctorProfile deleted; linked User preserved.',
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  success: { type: 'boolean', example: true },
+                  message: { type: 'string', example: 'Doctor profile deleted successfully.' },
+                  userId: { type: 'string', example: '664c1f2a3b4e5f6789abcdef' },
+                  deletedProfileId: { type: 'string', example: '664c1f2a3b4e5f6789abcdea' },
+                },
+              },
+            },
+          },
+        },
+        400: { $ref: '#/components/responses/BadRequest' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        403: { $ref: '#/components/responses/Forbidden' },
+        404: { $ref: '#/components/responses/NotFound' },
+        500: {
+          description: '500 – Unexpected server error.',
+          content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
+        },
+      },
+    },
+  },
+
   '/api/admin/doctors/{id}/approve': {
     post: {
       tags: ['Admin – Doctor Management'],

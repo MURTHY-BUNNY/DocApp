@@ -156,6 +156,47 @@ export async function getDoctor(req, res, next) {
   }
 }
 
+export async function deleteDoctorProfile(req, res, next) {
+  try {
+    const id = objectId(req.params.id);
+
+    const result = await auditedMutation(req, {
+      action: 'doctor.profile.delete',
+      targetType: 'user',
+      targetId: id,
+    }, async () => {
+      const doctor = await User.findOne({ _id: id, role: 'doctor' });
+      if (!doctor) {
+        throw new HttpError(404, 'Doctor was not found.', undefined, 'DOCTOR_NOT_FOUND');
+      }
+
+      const profile = await DoctorProfile.findOne({ userId: doctor._id });
+      if (!profile) {
+        throw new HttpError(404, 'Doctor profile was not found.', undefined, 'DOCTOR_PROFILE_NOT_FOUND');
+      }
+
+      await DoctorProfile.deleteOne({ _id: profile._id, userId: doctor._id });
+
+      return {
+        changes: {
+          deletedProfileId: profile._id,
+          userId: doctor._id,
+          userAccountPreserved: true,
+        },
+      };
+    });
+
+    res.json({
+      success: true,
+      message: 'Doctor profile deleted successfully.',
+      userId: id,
+      deletedProfileId: result.changes.deletedProfileId,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
 export async function getReceptionist(req, res, next) {
   await getStaffById(req, res, next, 'receptionist');
 }
