@@ -440,6 +440,16 @@ export async function verifyStaffLoginOtpChallenge(challengeId, { accessToken, t
     );
   }
 
+  if (user.approvalStatus !== 'approved') {
+    await consumeChallenge(challenge);
+    throw new HttpError(
+      403,
+      'Your account requires administrative approval before you can sign in.',
+      undefined,
+      'ACCOUNT_PENDING_APPROVAL',
+    );
+  }
+
   if (challenge.otpMode === 'development-test') {
     if (!isDevelopmentTestOtpForStaff(user.email)) {
       await consumeChallenge(challenge);

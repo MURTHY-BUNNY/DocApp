@@ -8,10 +8,12 @@ import {
   resendOtp,
   resendSignupOtp,
   resendStaffSignupOtp,
+  resendStaffLoginOtp,
   signIn,
   verifyOtp,
   verifySignupOtp,
   verifyStaffSignupOtp,
+  verifyStaffLoginOtp,
 } from '../services/auth';
 import {
   destroyMsg91Widget,
@@ -710,6 +712,34 @@ export function Login() {
     }
   }, [navigate]);
 
+  const completeStaffSignIn = useCallback(async (providerResponse, challengeId) => {
+    if (loginCompletionLockRef.current) return;
+    const providerToken = providerResponse?.type === 'success' && typeof providerResponse.message === 'string'
+      ? providerResponse.message
+      : null;
+    if (!providerToken) {
+      loginVerificationLockRef.current = false;
+      setSubmitting(false);
+      setNotice({ type: 'error', message: 'MSG91 did not return a valid verification token.' });
+      return;
+    }
+
+    loginCompletionLockRef.current = true;
+    setSubmitting(true);
+    setNotice(null);
+    try {
+      const response = await verifyStaffLoginOtp({ challengeId, accessToken: providerToken });
+      redirectAuthenticatedUser(response, role, navigate);
+    } catch (error) {
+      setNotice({ type: 'error', message: error.message });
+      setOtpStatus('error');
+    } finally {
+      loginCompletionLockRef.current = false;
+      loginVerificationLockRef.current = false;
+      setSubmitting(false);
+    }
+  }, [navigate, role]);
+
   useEffect(() => {
     if (!otpChallenge || secondsRemaining <= 0) return undefined;
     const timer = window.setTimeout(() => setSecondsRemaining(seconds => Math.max(0, seconds - 1)), 1000);
@@ -746,7 +776,11 @@ export function Login() {
       initializeMsg91Widget({
         ...otpChallenge.widget,
         success: data => {
-          if (active) void completePatientSignIn(data, otpChallenge.id);
+          if (active) {
+            void (role === 'patient'
+              ? completePatientSignIn(data, otpChallenge.id)
+              : completeStaffSignIn(data, otpChallenge.id));
+          }
         },
         failure: onWidgetFailure,
       }).then(instanceId => {
@@ -774,7 +808,7 @@ export function Login() {
       active = false;
       destroyMsg91Widget(widgetInstanceId);
     };
-  }, [otpChallenge, completePatientSignIn]);
+  }, [otpChallenge, role, completePatientSignIn, completeStaffSignIn]);
 
   const changeRole = nextRole => {
     setRole(nextRole);
@@ -814,14 +848,16 @@ export function Login() {
         password: form.password,
         ...(role !== 'patient' ? { rememberMe: form.rememberMe } : {}),
       });
-      if (role === 'patient') {
+      if (role === 'patient' || role === 'doctor' || role === 'receptionist') {
         const isDevelopmentTestMode = response.otpMode === 'development-test';
         const isMsg91Mode = response.otpMode === 'msg91';
         if (response.requiresOtp !== true
           || !response.challengeId
           || (isDevelopmentTestMode && response.widget)
           || (!isDevelopmentTestMode && (!isMsg91Mode || !response.widget))) {
-          throw new Error('The authentication service did not return a patient verification challenge.');
+          throw new Error(role === 'patient'
+            ? 'The authentication service did not return a patient verification challenge.'
+            : 'The authentication service did not return a staff verification challenge.');
         }
         setOtpStatus(isDevelopmentTestMode ? 'sent' : 'sending');
         setNotice({
@@ -871,8 +907,10 @@ export function Login() {
     setSubmitting(true);
     try {
       if (otpChallenge.otpMode === 'development-test') {
-        const response = await verifyOtp({ challengeId: otpChallenge.id, testOtp: otp });
-        redirectAuthenticatedUser(response, 'patient', navigate);
+        const response = role === 'patient'
+          ? await verifyOtp({ challengeId: otpChallenge.id, testOtp: otp })
+          : await verifyStaffLoginOtp({ challengeId: otpChallenge.id, testOtp: otp });
+        redirectAuthenticatedUser(response, role, navigate);
         return;
       }
       await verifyMsg91Otp(otp);
@@ -897,7 +935,9 @@ export function Login() {
     setSubmitting(true);
     setNotice(null);
     try {
-      const response = await resendOtp({ challengeId: otpChallenge.id });
+      const response = role === 'patient'
+        ? await resendOtp({ challengeId: otpChallenge.id })
+        : await resendStaffLoginOtp({ challengeId: otpChallenge.id, purpose: 'staff-login' });
       if (response.success === false) throw new Error(response.message || 'A new verification code could not be sent.');
       setSecondsRemaining(timerSeconds(response.expiresInSeconds, 300));
       const resendDelay = timerSeconds(response.resendAfterSeconds, 30, true);

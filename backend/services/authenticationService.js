@@ -29,6 +29,14 @@ export async function authenticateUser(data) {
   if (user.approvalStatus === 'rejected') {
     throw new HttpError(403, 'This account has been rejected. Contact DocCare support.', undefined, 'ACCOUNT_REJECTED');
   }
+  if (user.approvalStatus !== 'approved') {
+    throw new HttpError(
+      403,
+      'Your account requires administrative approval before you can sign in.',
+      undefined,
+      'ACCOUNT_PENDING_APPROVAL',
+    );
+  }
 
   return createStaffLoginOtpChallenge(user);
 }

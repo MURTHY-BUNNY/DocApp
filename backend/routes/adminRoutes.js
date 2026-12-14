@@ -14,6 +14,7 @@ import {
   cancelAppointment,
   createDepartment,
   createSpecialization,
+  deleteDoctorProfile,
   getAppointment,
   getDoctor,
   getPatient,
@@ -56,6 +57,7 @@ router.get('/audit-logs', listAuditLogs);
 
 router.get('/doctors', listDoctors);
 router.get('/doctors/:id', getDoctor);
+router.delete('/doctors/:id/profile', deleteDoctorProfile);
 router.post('/doctors/:id/approve', approveDoctor);
 router.post('/doctors/:id/reject', rejectDoctor);
 router.post('/doctors/:id/suspend', suspendDoctor);
