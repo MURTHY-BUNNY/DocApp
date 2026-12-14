@@ -102,7 +102,7 @@ async function seedStaffUser(role, overrides = {}) {
     passwordHash: await bcrypt.hash(data.password, 4),
     role,
     termsAcceptedAt: new Date(),
-    approvalStatus: 'pending',
+    approvalStatus: 'approved',
     ...roleFields,
     ...overrides,
   });
@@ -409,22 +409,14 @@ test('Successful OTP verification issues a valid HTTP-only session cookie', asyn
   assert.match(verifyRes.cookie, /SameSite=Lax/i);
 });
 
-test('Pending staff session reports requiresApproval after OTP login', async () => {
+test('Pending staff cannot start login before approval', async () => {
   const { data } = await seedStaffUser('doctor', { approvalStatus: 'pending' });
   process.env.DEV_TEST_STAFF_EMAIL = data.email;
 
   const loginRes = await post('signin', { role: 'doctor', email: data.email, password: data.password });
-  createdChallengeHashes.push(hashPatientOtpChallenge(loginRes.body.challengeId));
-
-  const verifyRes = await post('verify-staff-otp', {
-    challengeId: loginRes.body.challengeId,
-    testOtp: '1234',
-  });
-
-  assert.equal(verifyRes.status, 200);
-  assert.equal(verifyRes.body.authenticated, true);
-  assert.equal(verifyRes.body.requiresApproval, true);
-  assert.equal(verifyRes.body.user.approvalStatus, 'pending');
+  assert.equal(loginRes.status, 403);
+  assert.equal(loginRes.body.code, 'ACCOUNT_PENDING_APPROVAL');
+  assert.equal(loginRes.cookie, null);
 });
 
 test('Incorrect OTP is rejected', async () => {

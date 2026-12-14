@@ -42,6 +42,12 @@ export async function verifyOtp(body) {
 }
 
 export const resendOtp = body => request('resend-otp', { body });
+export async function verifyStaffLoginOtp(body) {
+  const response = await request('verify-staff-otp', { body });
+  sessionRequest = undefined;
+  return response;
+}
+export const resendStaffLoginOtp = body => request('resend-staff-otp', { body });
 
 export const verifyStaffSignupOtp = body => request('signup/verify-staff-otp', { body });
 export const resendStaffSignupOtp = body => request('signup/resend-staff-otp', { body });
