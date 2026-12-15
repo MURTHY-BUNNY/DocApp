@@ -139,7 +139,7 @@ export function formatMongoConnectionError(error) {
     hasDnsLookupFailure &&
     codes.includes('ECONNREFUSED')
   ) {
-    return 'MongoDB DNS lookup was refused. Check DNS resolver, VPN, proxy, firewall, and network connectivity.';
+    return 'MongoDB DNS lookup was refused. Check UDP/TCP port 53, DNS resolver, VPN, proxy, firewall, and network connectivity.';
   }
 
   if (
@@ -160,7 +160,7 @@ export function formatMongoConnectionError(error) {
     codes.includes('ETIMEDOUT') ||
     codes.includes('ECONNRESET')
   ) {
-    return 'MongoDB hosts could not be reached. Check network access and Atlas IP allowlist.';
+    return 'MongoDB hosts could not be reached. Check outbound network access and the Atlas Network Access IP allowlist.';
   }
 
   if (

@@ -6,7 +6,7 @@ import { createStaffLoginOtpChallenge } from './staffOtpService.js';
 
 const INVALID_CREDENTIALS_MESSAGE = 'Email or password is incorrect.';
 
-export async function authenticateUser(data) {
+export async function authenticateUser(data, loginAttemptKey) {
   const identifier = data.role === 'patient' ? data.identifier : data.email;
   const isEmail = identifier.includes('@');
   const user = await User.findOne(isEmail ? { email: identifier } : { mobile: identifier })
@@ -20,7 +20,7 @@ export async function authenticateUser(data) {
     if (user.accountStatus !== 'active') {
       throw new HttpError(403, 'This account is not active. Contact DocCare support.', undefined, 'ACCOUNT_INACTIVE');
     }
-    return createPatientOtpChallenge(user);
+    return createPatientOtpChallenge(user, loginAttemptKey);
   }
 
   if (user.accountStatus === 'suspended') {
@@ -38,5 +38,5 @@ export async function authenticateUser(data) {
     );
   }
 
-  return createStaffLoginOtpChallenge(user);
+  return createStaffLoginOtpChallenge(user, loginAttemptKey);
 }

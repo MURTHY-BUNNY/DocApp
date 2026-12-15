@@ -1,6 +1,7 @@
 import { matchedData, validationResult } from 'express-validator';
 import { authenticateUser } from '../services/authenticationService.js';
 import {
+  authorizeLoginOtpSend,
   authorizePatientOtpResend,
   createPatientSignupOtpChallenge,
   verifyPatientOtpChallenge,
@@ -173,7 +174,7 @@ export async function login(req, res, next) {
 
   try {
     const data = matchedData(req, { locations: ['body'] });
-    const authentication = await authenticateUser(data);
+    const authentication = await authenticateUser(data, req.get('x-doccare-login-attempt'));
     if (authentication.requiresOtp) {
       res.status(200).json({
         success: true,
@@ -362,6 +363,33 @@ export function signout(_req, res) {
     path: '/',
   });
   res.status(204).end();
+}
+
+export async function authorizeLoginOtpSendRequest(req, res, next) {
+  const validationErrors = validationResult(req);
+  if (!validationErrors.isEmpty()) {
+    res.status(400).json({
+      success: false,
+      message: 'The verification session is invalid or has expired.',
+      code: 'OTP_REQUEST_INVALID',
+      errors: validationErrors.array().map(error => ({
+        field: error.path,
+        message: error.msg,
+      })),
+    });
+    return;
+  }
+
+  try {
+    const { challengeId, purpose } = matchedData(req, { locations: ['body'] });
+    const authorization = await authorizeLoginOtpSend(challengeId, purpose);
+    res.status(200).json({
+      success: true,
+      ...authorization,
+    });
+  } catch (error) {
+    next(error);
+  }
 }
 
 export async function resendPatientOtp(req, res, next) {

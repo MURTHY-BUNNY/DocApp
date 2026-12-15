@@ -31,3 +31,13 @@ export const resendPatientOtpValidation = [
     .matches(CHALLENGE_ID_PATTERN)
     .withMessage('The verification session is invalid or has expired.'),
 ];
+
+export const authorizeLoginOtpSendValidation = [
+  body('challengeId')
+    .isString()
+    .matches(CHALLENGE_ID_PATTERN)
+    .withMessage('The verification session is invalid or has expired.'),
+  body('purpose')
+    .isIn(['login', 'staff-login'])
+    .withMessage('Purpose must be login or staff-login.'),
+];
