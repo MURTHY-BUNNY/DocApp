@@ -63,6 +63,17 @@ const doctorProfileSchema = new mongoose.Schema({
     trim: true,
     maxlength: 2048,
   },
+  profilePhotoFileId: {
+    type: mongoose.Schema.Types.ObjectId,
+  },
+  profilePhotoMimeType: {
+    type: String,
+    trim: true,
+  },
+  profilePhotoSize: {
+    type: Number,
+    min: 0,
+  },
   languages: {
     type: [String],
     default: [],

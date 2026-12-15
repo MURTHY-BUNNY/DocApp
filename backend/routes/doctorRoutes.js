@@ -7,6 +7,10 @@ import {
   listDoctors,
   updateMyProfile,
   validateDirectoryFilters,
+  validateDoctorPhotoUpload,
+  uploadMyProfilePhoto,
+  removeMyProfilePhoto,
+  getDoctorProfilePhoto,
 } from '../controllers/doctorController.js';
 import {
   doctorDirectoryQueryValidation,
@@ -56,6 +60,22 @@ router.put(
   sendDoctorValidationErrors,
   updateMyProfile,
 );
+router.put(
+  '/me/photo',
+  authenticateToken,
+  authorizeRoles('doctor'),
+  authorizeStaffApproval({ requireApproval: true }),
+  validateDoctorPhotoUpload,
+  uploadMyProfilePhoto,
+);
+router.delete(
+  '/me/photo',
+  authenticateToken,
+  authorizeRoles('doctor'),
+  authorizeStaffApproval({ requireApproval: true }),
+  removeMyProfilePhoto,
+);
+router.get('/photo/:id', getDoctorProfilePhoto);
 router.get(
   '/:id/availability',
   doctorIdValidation,

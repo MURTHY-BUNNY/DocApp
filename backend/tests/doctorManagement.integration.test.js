@@ -90,13 +90,14 @@ function profileInput(overrides = {}) {
 
 async function request(path, { method = 'GET', user, body } = {}) {
   const headers = {};
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
+  if (body !== undefined && !isFormData) headers['Content-Type'] = 'application/json';
   if (user) headers.Authorization = `Bearer ${signAccessToken(user)}`;
 
   const response = await fetch(`${baseUrl}${path}`, {
     method,
     headers,
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    ...(body === undefined ? {} : { body: isFormData ? body : JSON.stringify(body) }),
   });
   return {
     status: response.status,
@@ -133,6 +134,9 @@ after(async () => {
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
   if (createdUserIds.length) {
+    const bucket = new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: 'doctorProfilePhotos' });
+    const files = await bucket.find({ 'metadata.userId': { $in: createdUserIds.map(id => id.toString()) } }).toArray();
+    await Promise.all(files.map(file => bucket.delete(file._id).catch(() => {})));
     await DoctorProfile.deleteMany({ userId: { $in: createdUserIds } });
     await User.deleteMany({ _id: { $in: createdUserIds } });
   }
@@ -691,4 +695,96 @@ test('doctor can view their own appointments and patient cannot access another p
 
   // Cleanup
   await Appointment.deleteMany({ doctorId: doctor._id });
+});
+
+test('approved doctor can upload, replace, retrieve, and remove a profile photo', async () => {
+  const doctor = await createDoctor();
+  await createProfile(doctor, profileInput());
+
+  const png = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    Buffer.from('test-png-data'),
+  ]);
+  const form = new FormData();
+  form.append('photo', new Blob([png], { type: 'image/png' }), 'doctor.png');
+  const uploaded = await request('/api/doctors/me/photo', { method: 'PUT', user: doctor, body: form });
+  assert.equal(uploaded.status, 200);
+  assert.match(uploaded.body.doctor.profileImage, /^\/api\/doctors\/photo\//);
+
+  const profile = await DoctorProfile.findOne({ userId: doctor._id });
+  assert.ok(profile.profilePhotoFileId);
+  const photoUrl = `/api/doctors/photo/${profile._id}`;
+  const retrieved = await fetch(`${baseUrl}${photoUrl}`);
+  assert.equal(retrieved.status, 200);
+  assert.equal(retrieved.headers.get('content-type'), 'image/png');
+
+  const replacement = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    Buffer.from('replacement-png-data'),
+  ]);
+  const replacementForm = new FormData();
+  replacementForm.append('photo', new Blob([replacement], { type: 'image/png' }), 'replacement.png');
+  const replaced = await request('/api/doctors/me/photo', { method: 'PUT', user: doctor, body: replacementForm });
+  assert.equal(replaced.status, 200);
+  const refreshedProfile = await DoctorProfile.findOne({ userId: doctor._id });
+  assert.notEqual(String(refreshedProfile.profilePhotoFileId), String(profile.profilePhotoFileId));
+
+  const removed = await request('/api/doctors/me/photo', { method: 'DELETE', user: doctor });
+  assert.equal(removed.status, 200);
+  const removedProfile = await DoctorProfile.findOne({ userId: doctor._id });
+  assert.equal(removedProfile.profilePhotoFileId, undefined);
+});
+
+test('profile photo upload rejects invalid formats and oversized files', async () => {
+  const doctor = await createDoctor();
+  await createProfile(doctor, profileInput());
+
+  const invalidForm = new FormData();
+  invalidForm.append('photo', new Blob(['not an image'], { type: 'text/plain' }), 'notes.txt');
+  const invalid = await request('/api/doctors/me/photo', { method: 'PUT', user: doctor, body: invalidForm });
+  assert.equal(invalid.status, 415);
+  assert.equal(invalid.body.code, 'DOCTOR_PHOTO_FORMAT_INVALID');
+
+  const spoofForm = new FormData();
+  spoofForm.append('photo', new Blob(['not really a png'], { type: 'image/png' }), 'spoof.png');
+  const spoof = await request('/api/doctors/me/photo', { method: 'PUT', user: doctor, body: spoofForm });
+  assert.equal(spoof.status, 415);
+
+  const oversizedForm = new FormData();
+  oversizedForm.append('photo', new Blob([new Uint8Array(2 * 1024 * 1024 + 1)], { type: 'image/png' }), 'large.png');
+  const oversized = await request('/api/doctors/me/photo', { method: 'PUT', user: doctor, body: oversizedForm });
+  assert.equal(oversized.status, 413);
+  assert.equal(oversized.body.code, 'DOCTOR_PHOTO_TOO_LARGE');
+});
+
+test('another doctor cannot upload or replace someone else profile photo', async () => {
+  const owner = await createDoctor();
+  const other = await createDoctor();
+  await createProfile(owner, profileInput());
+
+  const form = new FormData();
+  form.append('photo', new Blob([Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    Buffer.from('other-doctor-photo'),
+  ])], { type: 'image/png' }), 'other.png');
+  const result = await request('/api/doctors/me/photo', { method: 'PUT', user: other, body: form });
+  assert.equal(result.status, 200);
+
+  const ownerProfile = await DoctorProfile.findOne({ userId: owner._id });
+  assert.equal(ownerProfile.profilePhotoFileId, undefined);
+  const otherProfile = await DoctorProfile.findOne({ userId: other._id });
+  assert.ok(otherProfile.profilePhotoFileId);
+});
+
+test('approved doctor without fee or photo remains in public directory', async () => {
+  const key = `NoFee${suffix()}`;
+  const doctor = await createDoctor({ fullName: key, specialization: 'General Medicine' });
+  await DoctorProfile.create({ userId: doctor._id });
+
+  const listed = await request(`/api/doctors?search=${key}`);
+  assert.equal(listed.status, 200);
+  assert.equal(listed.body.doctors.length, 1);
+  assert.equal(listed.body.doctors[0].fullName, key);
+  assert.equal(listed.body.doctors[0].consultationFee, undefined);
+  assert.equal(listed.body.doctors[0].profileImage, null);
 });
