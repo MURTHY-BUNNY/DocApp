@@ -21,7 +21,7 @@ import PatientOtpChallenge from '../models/PatientOtpChallenge.js';
 import PendingStaffSignup from '../models/PendingStaffSignup.js';
 import User from '../models/User.js';
 import DoctorProfile from '../models/DoctorProfile.js';
-import { hashPatientOtpChallenge } from '../services/patientOtpService.js';
+import { hashLoginAttemptKey, hashPatientOtpChallenge } from '../services/patientOtpService.js';
 
 const createdUserIds = [];
 const createdChallengeHashes = [];
@@ -65,10 +65,10 @@ function registrationPayload(role) {
   };
 }
 
-async function post(path, body) {
+async function post(path, body, headers = {}) {
   const response = await fetch(`${baseUrl}/api/auth/${path}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
   });
   return {
@@ -342,6 +342,81 @@ test('Doctor login: correct password returns OTP challenge, no cookie', async ()
   assert.equal(cookie, null); // no JWT before OTP
 
   createdChallengeHashes.push(hashPatientOtpChallenge(body.challengeId));
+});
+
+test('Duplicate staff login API requests reuse one OTP challenge', async () => {
+  const { data, user } = await seedStaffUser('doctor');
+  process.env.DEV_TEST_STAFF_EMAIL = data.email;
+  const loginAttemptKey = 'A'.repeat(43);
+  const headers = { 'X-DocCare-Login-Attempt': loginAttemptKey };
+  const payload = { role: 'doctor', email: data.email, password: data.password };
+
+  const [first, second] = await Promise.all([
+    post('signin', payload, headers),
+    post('signin', payload, headers),
+  ]);
+
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  assert.equal(first.body.challengeId, second.body.challengeId);
+  assert.match(first.body.challengeId, /^[A-Za-z0-9_-]{43}$/);
+
+  const challengeCount = await PatientOtpChallenge.countDocuments({
+    userId: user._id,
+    purpose: 'staff-login',
+    loginAttemptKeyHash: hashLoginAttemptKey(loginAttemptKey),
+    status: 'pending',
+  });
+  assert.equal(challengeCount, 1);
+
+  const [firstSend, duplicateSend] = await Promise.all([
+    post('authorize-login-otp-send', {
+      challengeId: first.body.challengeId,
+      purpose: 'staff-login',
+    }),
+    post('authorize-login-otp-send', {
+      challengeId: first.body.challengeId,
+      purpose: 'staff-login',
+    }),
+  ]);
+
+  assert.equal(firstSend.status, 200);
+  assert.equal(duplicateSend.status, 200);
+  const sendResults = [firstSend.body.sendAuthorized, duplicateSend.body.sendAuthorized];
+  assert.deepEqual(sendResults.sort(), [false, true]);
+  assert.equal(sendResults.filter(Boolean).length, 1);
+
+  const challenge = await PatientOtpChallenge.findOne({
+    challengeHash: hashPatientOtpChallenge(first.body.challengeId),
+  });
+  assert.equal(challenge.initialSendCount, 1);
+  createdChallengeHashes.push(hashPatientOtpChallenge(first.body.challengeId));
+});
+
+test('Expired challenge is superseded for the same login attempt key', async () => {
+  const { data } = await seedStaffUser('doctor');
+  process.env.DEV_TEST_STAFF_EMAIL = data.email;
+  const loginAttemptKey = 'C'.repeat(43);
+  const headers = { 'X-DocCare-Login-Attempt': loginAttemptKey };
+  const payload = { role: 'doctor', email: data.email, password: data.password };
+
+  const first = await post('signin', payload, headers);
+  const oldChallenge = await PatientOtpChallenge.findOne({
+    challengeHash: hashPatientOtpChallenge(first.body.challengeId),
+  });
+  assert.ok(oldChallenge);
+  await PatientOtpChallenge.updateOne(
+    { _id: oldChallenge._id },
+    { $set: { expiresAt: new Date(Date.now() - 1000) } },
+  );
+
+  const renewed = await post('signin', payload, headers);
+  assert.equal(renewed.status, 200, `${renewed.body.code}: ${renewed.body.message}`);
+  assert.notEqual(renewed.body.challengeId, first.body.challengeId);
+  assert.match(renewed.body.challengeId, /^[A-Za-z0-9_-]{43}$/);
+
+  createdChallengeHashes.push(hashPatientOtpChallenge(first.body.challengeId));
+  createdChallengeHashes.push(hashPatientOtpChallenge(renewed.body.challengeId));
 });
 
 test('Receptionist login: correct password returns OTP challenge, no cookie', async () => {

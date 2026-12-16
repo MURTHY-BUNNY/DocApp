@@ -33,16 +33,28 @@ const patientOtpChallengeSchema = new mongoose.Schema({
     default: undefined,
   },
   challengeHash: { type: String, required: true, unique: true },
+  challengeId: { type: String, default: undefined },
+  loginAttemptKeyHash: { type: String, default: undefined },
   otpMode: { type: String, enum: ['msg91', 'development-test'], default: 'msg91', required: true },
   expiresAt: { type: Date, required: true },
   status: { type: String, enum: ['pending', 'used'], default: 'pending', required: true },
   verificationAttempts: { type: Number, default: 0, min: 0 },
   resendCount: { type: Number, default: 0, min: 0 },
+  initialSendCount: { type: Number, default: 0, min: 0 },
+  initialSendAt: { type: Date, default: null },
   lastResentAt: { type: Date, default: null },
   consumedAt: { type: Date, default: null },
 }, { timestamps: true, strict: 'throw' });
 
 patientOtpChallengeSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+patientOtpChallengeSchema.index(
+  { loginAttemptKeyHash: 1, purpose: 1, userId: 1 },
+  {
+    unique: true,
+    name: 'login_attempt_pending_unique_v2',
+    partialFilterExpression: { status: 'pending', loginAttemptKeyHash: { $exists: true } },
+  },
+);
 
 const PatientOtpChallenge = mongoose.models.PatientOtpChallenge
   || mongoose.model('PatientOtpChallenge', patientOtpChallengeSchema);

@@ -5,12 +5,13 @@ let adminSessionRequest;
 
 export { ApiClientError as AuthApiError };
 
-async function request(path, { method = 'POST', body, signal } = {}) {
+async function request(path, { method = 'POST', body, signal, headers } = {}) {
   const response = await apiClient.request({
     url: `/auth/${path}`,
     method,
     data: body,
     signal,
+    headers,
   });
 
   if (response.status === 204) {
@@ -29,11 +30,16 @@ async function request(path, { method = 'POST', body, signal } = {}) {
 export const registerAccount = body => request('signup', { body });
 export const verifySignupOtp = body => request('signup/verify-otp', { body });
 export const resendSignupOtp = body => request('signup/resend-otp', { body });
-export async function signIn(body) {
-  const response = await request('signin', { body });
+export async function signIn(body, loginAttemptKey) {
+  const response = await request('signin', {
+    body,
+    headers: loginAttemptKey ? { 'X-DocCare-Login-Attempt': loginAttemptKey } : undefined,
+  });
   sessionRequest = undefined;
   return response;
 }
+
+export const authorizeLoginOtpSend = body => request('authorize-login-otp-send', { body });
 
 export async function verifyOtp(body) {
   const response = await request('verify-otp', { body });

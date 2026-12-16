@@ -676,7 +676,8 @@ const paths = {
       tags: ['Doctor – Public Directory'],
       summary: 'List approved, active doctors',
       description:
-        'Public endpoint (no auth). Returns only doctors with `approvalStatus: approved` and `accountStatus: active` who have a `DoctorProfile` document. ' +
+        'Public endpoint (no auth). Returns doctors with `approvalStatus: approved` and `accountStatus: active` who have a `DoctorProfile` document. ' +
+        'Consultation fee and profile photo are optional. ' +
         'All filter parameters are optional.',
       operationId: 'listDoctors',
       parameters: [
@@ -824,6 +825,69 @@ const paths = {
               schema: {
                 type: 'object',
                 properties: { success: { type: 'boolean' }, doctor: { $ref: '#/components/schemas/DoctorMyProfile' } },
+              },
+
+              '/api/doctors/me/photo': {
+                put: {
+                  tags: ['Doctor – Profile & Schedule'],
+                  summary: 'Upload or replace the authenticated doctor profile photo',
+                  description: 'Requires an approved, active doctor. Accepts JPEG, PNG, or WebP images up to 2 MB.',
+                  operationId: 'uploadMyDoctorPhoto',
+                  security: [{ bearerAuth: [] }],
+                  requestBody: {
+                    required: true,
+                    content: {
+                      'multipart/form-data': {
+                        schema: {
+                          type: 'object',
+                          required: ['photo'],
+                          properties: {
+                            photo: { type: 'string', format: 'binary', description: 'JPEG, PNG, or WebP; maximum 2 MB.' },
+                          },
+                        },
+                      },
+                    },
+                  },
+                  responses: {
+                    200: { description: 'Photo saved.' },
+                    400: { $ref: '#/components/responses/BadRequest' },
+                    401: { $ref: '#/components/responses/Unauthorized' },
+                    403: { $ref: '#/components/responses/Forbidden' },
+                    413: { description: 'Photo exceeds 2 MB.' },
+                    415: { description: 'Unsupported image MIME type or contents.' },
+                  },
+                },
+                delete: {
+                  tags: ['Doctor – Profile & Schedule'],
+                  summary: 'Remove the authenticated doctor profile photo',
+                  operationId: 'removeMyDoctorPhoto',
+                  security: [{ bearerAuth: [] }],
+                  responses: {
+                    200: { description: 'Photo removed.' },
+                    401: { $ref: '#/components/responses/Unauthorized' },
+                    403: { $ref: '#/components/responses/Forbidden' },
+                  },
+                },
+              },
+
+              '/api/doctors/photo/{id}': {
+                get: {
+                  tags: ['Doctor – Profile & Schedule'],
+                  summary: 'Get a public doctor profile photo',
+                  description: 'Returns the photo only for an approved, active doctor. No authentication is required.',
+                  operationId: 'getPublicDoctorProfilePhoto',
+                  parameters: [{
+                    name: 'id',
+                    in: 'path',
+                    required: true,
+                    schema: { type: 'string' },
+                    description: 'DoctorProfile identifier.',
+                  }],
+                  responses: {
+                    200: { description: 'Doctor photo.', content: { 'image/jpeg': {}, 'image/png': {}, 'image/webp': {} } },
+                    404: { $ref: '#/components/responses/NotFound' },
+                  },
+                },
               },
             },
           },

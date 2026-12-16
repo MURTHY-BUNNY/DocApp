@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowLeft, CalendarDays, CheckCircle2, Eye, EyeOff, LockKeyhole, ShieldCheck } from 'lucide-react';
 import RoleSelection from '../components/RoleSelection';
 import {
+  authorizeLoginOtpSend,
   normalizeRole,
   registerAccount,
   resendOtp,
@@ -28,6 +29,18 @@ import '../styles/auth.css';
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_PATTERN = /^\+?[\d\s().-]{7,20}$/;
 const MAX_DATE_OF_BIRTH = new Date().toISOString().slice(0, 10);
+
+function createLoginAttemptKey() {
+  if (window.crypto?.getRandomValues) {
+    const bytes = new Uint8Array(32);
+    window.crypto.getRandomValues(bytes);
+    let binary = '';
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    return window.btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  const randomPart = `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+  return randomPart.slice(0, 43).padEnd(43, '0');
+}
 const DASHBOARDS = {
   doctor: '/doctor/dashboard',
   receptionist: '/receptionist/dashboard',
@@ -681,6 +694,8 @@ export function Login() {
   const loginVerificationLockRef = useRef(false);
   const loginCompletionLockRef = useRef(false);
   const loginInitialSendRef = useRef(null);
+  const loginAttemptKeyRef = useRef(null);
+  const loginWidgetInstanceRef = useRef(null);
   const loginResendAvailableAtRef = useRef(0);
   const navigate = useNavigate();
 
@@ -752,15 +767,14 @@ export function Login() {
     return () => window.clearTimeout(timer);
   }, [otpChallenge, resendRemaining]);
 
-  useEffect(() => {
-    if (!otpChallenge) return undefined;
-    if (otpChallenge.otpMode === 'development-test') return undefined;
+  const startLoginMsg91Send = useCallback(async challenge => {
+    if (!challenge || challenge.otpMode === 'development-test') return;
+    if (loginInitialSendRef.current === challenge.id) return;
+    loginInitialSendRef.current = challenge.id;
 
-    let active = true;
     let widgetInstanceId;
     let otpSent = false;
     const onWidgetFailure = error => {
-      if (!active) return;
       const failure = classifyMsg91Error(error);
       setOtpStatus(otpSent && ['OTP_INVALID', 'OTP_RESEND_LIMIT', 'OTP_PROVIDER_ERROR'].includes(failure.code)
         ? 'sent'
@@ -770,48 +784,51 @@ export function Login() {
       setNotice({ type: 'error', message: failure.message });
     };
 
-    queueMicrotask(() => {
-      if (!active || loginInitialSendRef.current === otpChallenge.id) return;
-      loginInitialSendRef.current = otpChallenge.id;
-      initializeMsg91Widget({
-        ...otpChallenge.widget,
+    try {
+      const authorization = await authorizeLoginOtpSend({
+        challengeId: challenge.id,
+        purpose: role === 'patient' ? 'login' : 'staff-login',
+      });
+      if (!authorization.sendAuthorized) {
+        setOtpStatus('sent');
+        setNotice({ type: 'success', message: 'A verification code was sent to your registered mobile number.' });
+        return;
+      }
+
+      widgetInstanceId = await initializeMsg91Widget({
+        ...challenge.widget,
         success: data => {
-          if (active) {
-            void (role === 'patient'
-              ? completePatientSignIn(data, otpChallenge.id)
-              : completeStaffSignIn(data, otpChallenge.id));
-          }
+          void (role === 'patient'
+            ? completePatientSignIn(data, challenge.id)
+            : completeStaffSignIn(data, challenge.id));
         },
         failure: onWidgetFailure,
-      }).then(instanceId => {
-        widgetInstanceId = instanceId;
-        if (!active) {
-          destroyMsg91Widget(instanceId);
-          return;
-        }
-        return sendMsg91Otp(
-          otpChallenge.widget.identifier,
-          () => {
-            if (!active) return;
-            otpSent = true;
-            setOtpStatus('sent');
-            setNotice({ type: 'success', message: 'A verification code was sent to your registered mobile number.' });
-          },
-          onWidgetFailure,
-        );
-      }).catch(error => {
-        if (active) onWidgetFailure(error);
       });
-    });
-
-    return () => {
-      active = false;
-      destroyMsg91Widget(widgetInstanceId);
-    };
-  }, [otpChallenge, role, completePatientSignIn, completeStaffSignIn]);
+      if (loginWidgetInstanceRef.current && loginWidgetInstanceRef.current !== widgetInstanceId) {
+        destroyMsg91Widget(loginWidgetInstanceRef.current);
+      }
+      loginWidgetInstanceRef.current = widgetInstanceId;
+      await sendMsg91Otp(
+        challenge.widget.identifier,
+        () => {
+          otpSent = true;
+          setOtpStatus('sent');
+          setNotice({ type: 'success', message: 'A verification code was sent to your registered mobile number.' });
+        },
+        onWidgetFailure,
+      );
+    } catch (error) {
+      onWidgetFailure(error);
+    } finally {
+      // The widget remains active until verification or leaving this challenge.
+    }
+  }, [role, completePatientSignIn, completeStaffSignIn]);
 
   const changeRole = nextRole => {
     setRole(nextRole);
+    destroyMsg91Widget(loginWidgetInstanceRef.current);
+    loginWidgetInstanceRef.current = null;
+    loginAttemptKeyRef.current = null;
     setForm({ identifier: '', password: '', rememberMe: false });
     setErrors({});
     setNotice(null);
@@ -840,14 +857,18 @@ export function Login() {
     if (Object.keys(nextErrors).length) return;
 
     loginRequestLockRef.current = true;
+    if (!loginAttemptKeyRef.current) loginAttemptKeyRef.current = createLoginAttemptKey();
     setSubmitting(true);
     try {
-      const response = await signIn({
-        role,
-        ...(role === 'patient' ? { identifier: form.identifier.trim() } : { email: form.identifier.trim() }),
-        password: form.password,
-        ...(role !== 'patient' ? { rememberMe: form.rememberMe } : {}),
-      });
+      const response = await signIn(
+        {
+          role,
+          ...(role === 'patient' ? { identifier: form.identifier.trim() } : { email: form.identifier.trim() }),
+          password: form.password,
+          ...(role !== 'patient' ? { rememberMe: form.rememberMe } : {}),
+        },
+        loginAttemptKeyRef.current,
+      );
       if (role === 'patient' || role === 'doctor' || role === 'receptionist') {
         const isDevelopmentTestMode = response.otpMode === 'development-test';
         const isMsg91Mode = response.otpMode === 'msg91';
@@ -866,11 +887,13 @@ export function Login() {
             ? 'Development test OTP mode is active for this designated test account.'
             : 'Preparing secure OTP verification…',
         });
-        setOtpChallenge({
+        const challenge = {
           id: response.challengeId,
           otpMode: response.otpMode,
           ...(response.widget ? { widget: response.widget } : {}),
-        });
+        };
+        setOtpChallenge(challenge);
+        void startLoginMsg91Send(challenge);
         setSecondsRemaining(timerSeconds(response.expiresInSeconds, 300));
         const resendDelay = timerSeconds(response.resendAfterSeconds, 30, true);
         loginResendAvailableAtRef.current = Date.now() + resendDelay * 1000;
@@ -979,7 +1002,7 @@ export function Login() {
       {role && (otpChallenge
         ? (
           <form className="auth-form otp-form" onSubmit={handleVerifyOtp} noValidate>
-            <button type="button" className="otp-back" disabled={submitting} onClick={() => { setOtpChallenge(null); setOtp(''); setOtpStatus('idle'); setNotice(null); }}><ArrowLeft size={16} /> Back to sign in</button>
+            <button type="button" className="otp-back" disabled={submitting} onClick={() => { destroyMsg91Widget(loginWidgetInstanceRef.current); loginWidgetInstanceRef.current = null; loginInitialSendRef.current = null; loginAttemptKeyRef.current = null; setOtpChallenge(null); setOtp(''); setOtpStatus('idle'); setNotice(null); }}><ArrowLeft size={16} /> Back to sign in</button>
             <div className="auth-form-heading">
               <h2>Verify your number</h2>
               <span>{otpChallenge.otpMode === 'development-test' ? 'Development test OTP mode' : 'Patient security check'}</span>

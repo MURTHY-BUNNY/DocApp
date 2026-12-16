@@ -37,6 +37,8 @@ import {
   markNotificationRead,
   updateAppointmentStatus,
   updateMyDoctorProfile,
+  uploadMyDoctorPhoto,
+  removeMyDoctorPhoto,
   updateMyReceptionistProfile,
   updatePatientProfile,
   createMedicalRecord,
@@ -119,6 +121,9 @@ function ProfileSection({ user, role }) {
   const [notice, setNotice] = useState('');
   const [departments, setDepartments] = useState([]);
   const [departmentError, setDepartmentError] = useState('');
+  const [photoPreview, setPhotoPreview] = useState('');
+  const [photoFile, setPhotoFile] = useState(null);
+  const [photoUploading, setPhotoUploading] = useState(false);
   const [form, setForm] = useState({
     fullName: user?.fullName || '',
     mobile: user?.mobile || '',
@@ -181,6 +186,63 @@ function ProfileSection({ user, role }) {
   const updateForm = event => {
     const { name, value } = event.target;
     setForm(current => ({ ...current, [name]: value }));
+  };
+
+  const selectProfilePhoto = event => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setError('');
+    setNotice('');
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setError('Only JPEG, PNG, and WebP images are supported.');
+      event.target.value = '';
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setError('Profile photos must be 2 MB or smaller.');
+      event.target.value = '';
+      return;
+    }
+    if (photoPreview) URL.revokeObjectURL(photoPreview);
+    setPhotoFile(file);
+    setPhotoPreview(URL.createObjectURL(file));
+  };
+
+  const saveProfilePhoto = async () => {
+    if (!photoFile) return;
+    setPhotoUploading(true);
+    setError('');
+    setNotice('');
+    try {
+      const updated = await uploadMyDoctorPhoto(photoFile);
+      setProfile(current => ({ ...current, ...updated }));
+      setPhotoFile(null);
+      if (photoPreview) URL.revokeObjectURL(photoPreview);
+      setPhotoPreview('');
+      setNotice('Profile photo saved.');
+    } catch (apiError) {
+      setError(apiError.message || 'Profile photo could not be uploaded.');
+    } finally {
+      setPhotoUploading(false);
+    }
+  };
+
+  const removeProfilePhoto = async () => {
+    setPhotoUploading(true);
+    setError('');
+    setNotice('');
+    try {
+      const updated = await removeMyDoctorPhoto();
+      setProfile(current => ({ ...current, ...updated }));
+      setPhotoFile(null);
+      if (photoPreview) URL.revokeObjectURL(photoPreview);
+      setPhotoPreview('');
+      setNotice('Profile photo removed.');
+    } catch (apiError) {
+      setError(apiError.message || 'Profile photo could not be removed.');
+    } finally {
+      setPhotoUploading(false);
+    }
   };
 
   const saveProfile = async event => {
@@ -261,6 +323,38 @@ function ProfileSection({ user, role }) {
       {loading && <p role="status">Loading profile…</p>}
       {error && <FeatureNotice variant="warning">{error}</FeatureNotice>}
       {notice && <FeatureNotice variant="info">{notice}</FeatureNotice>}
+      {role === 'doctor' && user?.approvalStatus === 'approved' && (
+        <div className="doctor-photo-section">
+          <img
+            className="doctor-photo-preview"
+            src={photoPreview || profile?.profileImage || '/images/doctor-clinical-fallback.jpg'}
+            alt={`${profile?.fullName || 'Doctor'} profile`}
+          />
+          <div className="doctor-photo-actions">
+            <label className="btn btn-outline" htmlFor="doctor-profile-photo">
+              {profile?.profileImage ? 'Change photo' : 'Upload photo'}
+            </label>
+            <input
+              id="doctor-profile-photo"
+              className="doctor-photo-input"
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              onChange={selectProfilePhoto}
+              disabled={photoUploading}
+            />
+            {photoFile && (
+              <button className="btn btn-primary" type="button" onClick={saveProfilePhoto} disabled={photoUploading}>
+                {photoUploading ? 'Uploading…' : 'Save photo'}
+              </button>
+            )}
+            {profile?.profileImage && (
+              <button className="btn btn-outline" type="button" onClick={removeProfilePhoto} disabled={photoUploading}>
+                Remove photo
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       <div className="profile-details-grid">
         {details.map(([label, value]) => (
           <div className="profile-detail" key={label}>

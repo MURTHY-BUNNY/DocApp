@@ -110,6 +110,20 @@ export async function updateMyDoctorProfile(payload) {
   return response.data.doctor;
 }
 
+export async function uploadMyDoctorPhoto(file) {
+  const formData = new FormData();
+  formData.append('photo', file);
+  const response = await apiClient.put('/doctors/me/photo', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+  return response.data.doctor;
+}
+
+export async function removeMyDoctorPhoto() {
+  const response = await apiClient.delete('/doctors/me/photo');
+  return response.data.doctor;
+}
+
 export async function createDoctorProfile(payload) {
   const response = await apiClient.post('/doctors/profile', payload);
   return response.data.doctor;

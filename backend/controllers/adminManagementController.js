@@ -149,8 +149,12 @@ export async function getDoctor(req, res, next) {
       .populate('specializationId', 'name isActive');
     if (!user) throw new HttpError(404, 'Doctor was not found.', undefined, 'DOCTOR_NOT_FOUND');
     const doctorProfile = await DoctorProfile.findOne({ userId: user._id })
-      .select('consultationFee about languages clinicAddress consultationType availability createdAt');
-    res.json({ success: true, user, doctorProfile });
+      .select('consultationFee about profileImage profilePhotoFileId profilePhotoMimeType profilePhotoSize languages clinicAddress consultationType availability createdAt');
+    const doctorProfileDto = doctorProfile ? doctorProfile.toObject() : null;
+    if (doctorProfileDto?.profilePhotoFileId) {
+      doctorProfileDto.profileImage = `/api/doctors/photo/${doctorProfileDto._id.toString()}`;
+    }
+    res.json({ success: true, user, doctorProfile: doctorProfileDto });
   } catch (error) {
     next(error);
   }

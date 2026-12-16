@@ -35,6 +35,15 @@ export function hashPatientOtpChallenge(challengeId) {
   return createHash('sha256').update(challengeId).digest('hex');
 }
 
+export function normalizeLoginAttemptKey(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value) ? value : null;
+}
+
+export function hashLoginAttemptKey(value) {
+  const normalized = normalizeLoginAttemptKey(value);
+  return normalized ? createHash('sha256').update(`doccare-login-attempt-v2:${normalized}`).digest('hex') : null;
+}
+
 function getWidgetConfiguration(identifier) {
   const widgetId = process.env.MSG91_WIDGET_ID?.trim();
   const tokenAuth = process.env.MSG91_WIDGET_PUBLIC_TOKEN?.trim();
@@ -54,12 +63,107 @@ function challengeExpiryError() {
   return new HttpError(410, 'This verification session has expired. Sign in again to continue.', undefined, 'OTP_EXPIRED');
 }
 
-export async function createPatientOtpChallenge(user) {
+export async function createPatientOtpChallenge(user, loginAttemptKey) {
+  const normalizedAttemptKey = normalizeLoginAttemptKey(loginAttemptKey);
+  const loginAttemptKeyHash = hashLoginAttemptKey(normalizedAttemptKey);
   const challengeId = randomBytes(32).toString('base64url');
   const now = new Date();
   const expiresAt = new Date(now.getTime() + OTP_CHALLENGE_TTL_SECONDS * 1000);
   const otpMode = isDesignatedDevelopmentPatient(user) ? 'development-test' : 'msg91';
   const widget = otpMode === 'msg91' ? getWidgetConfiguration(user.mobile) : undefined;
+
+  if (loginAttemptKeyHash) {
+    const existing = await PatientOtpChallenge.findOne({
+      loginAttemptKeyHash,
+      userId: user._id,
+      purpose: 'login',
+      status: 'pending',
+      expiresAt: { $gt: now },
+    });
+    if (existing?.challengeId) {
+      return {
+        requiresOtp: true,
+        otpMode: existing.otpMode,
+        challengeId: existing.challengeId,
+        expiresInSeconds: Math.max(0, Math.ceil((existing.expiresAt.getTime() - now.getTime()) / 1000)),
+        resendAfterSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+        ...(existing.otpMode === 'msg91' ? { widget } : {}),
+      };
+    }
+    if (existing) {
+      await PatientOtpChallenge.updateOne(
+        { _id: existing._id, status: 'pending' },
+        { $set: { status: 'used', consumedAt: now } },
+      );
+    }
+    await PatientOtpChallenge.updateMany(
+      {
+        loginAttemptKeyHash,
+        userId: user._id,
+        purpose: 'login',
+        status: 'pending',
+        expiresAt: { $lte: now },
+      },
+      { $set: { status: 'used', consumedAt: now } },
+    );
+    let challenge;
+    try {
+      challenge = await PatientOtpChallenge.create({
+        challengeId,
+        challengeHash: hashPatientOtpChallenge(challengeId),
+        loginAttemptKeyHash,
+        userId: user._id,
+        expiresAt,
+        purpose: 'login',
+        otpMode,
+      });
+    } catch (error) {
+      if (error?.code !== 11000) throw error;
+      challenge = await PatientOtpChallenge.findOne({
+        loginAttemptKeyHash,
+        userId: user._id,
+        purpose: 'login',
+        status: 'pending',
+        expiresAt: { $gt: now },
+      });
+      if (!challenge) {
+        challenge = await PatientOtpChallenge.findOneAndUpdate(
+          {
+            loginAttemptKeyHash,
+            userId: user._id,
+            purpose: 'login',
+          },
+          {
+            $set: {
+              challengeId,
+              challengeHash: hashPatientOtpChallenge(challengeId),
+              expiresAt,
+              status: 'pending',
+              otpMode,
+              verificationAttempts: 0,
+              resendCount: 0,
+              initialSendCount: 0,
+              initialSendAt: null,
+              lastResentAt: null,
+              consumedAt: null,
+            },
+          },
+          { sort: { createdAt: -1 }, returnDocument: 'after' },
+        );
+      }
+    }
+    if (!challenge?.challengeId) {
+      throw new HttpError(409, 'A verification session was superseded. Sign in again to continue.', undefined, 'OTP_ALREADY_USED');
+    }
+    return {
+      requiresOtp: true,
+      otpMode: challenge.otpMode,
+      challengeId: challenge.challengeId,
+      expiresInSeconds: Math.max(0, Math.ceil((challenge.expiresAt.getTime() - now.getTime()) / 1000)),
+      resendAfterSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+      ...(challenge.otpMode === 'msg91' ? { widget } : {}),
+    };
+  }
 
   await PatientOtpChallenge.create({
     userId: user._id,
@@ -67,6 +171,7 @@ export async function createPatientOtpChallenge(user) {
     expiresAt,
     purpose: 'login',
     otpMode,
+    challengeId,
   });
 
   return {
@@ -156,6 +261,35 @@ async function consumeChallenge(challenge) {
   if (!consumedChallenge) {
     throw new HttpError(409, 'This verification session has already been used.', undefined, 'OTP_ALREADY_USED');
   }
+}
+
+export async function authorizeLoginOtpSend(challengeId, purpose) {
+  const now = new Date();
+  const challengeHash = hashPatientOtpChallenge(challengeId);
+  const authorized = await PatientOtpChallenge.findOneAndUpdate(
+    {
+      challengeHash,
+      purpose,
+      status: 'pending',
+      expiresAt: { $gt: now },
+      initialSendCount: 0,
+    },
+    {
+      $set: { initialSendAt: now },
+      $inc: { initialSendCount: 1 },
+    },
+    { returnDocument: 'after' },
+  );
+
+  if (authorized) {
+    return { sendAuthorized: true, alreadySent: false };
+  }
+
+  const existing = await findActiveChallenge(challengeId, purpose);
+  if (existing.initialSendCount > 0) {
+    return { sendAuthorized: false, alreadySent: true };
+  }
+  throw challengeExpiryError();
 }
 
 export async function authorizePatientOtpResend(challengeId, purpose = 'login') {

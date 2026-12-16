@@ -11,6 +11,8 @@ import { signAccessToken } from '../utils/jwt.js';
 import {
   hashPatientOtpChallenge,
   doesVerifiedMobileMatch,
+  hashLoginAttemptKey,
+  normalizeLoginAttemptKey,
 } from './patientOtpService.js';
 import { verifyMsg91AccessToken } from './msg91Service.js';
 
@@ -375,7 +377,9 @@ export async function verifyStaffSignupOtpChallenge(challengeId, { accessToken, 
   return user;
 }
 
-export async function createStaffLoginOtpChallenge(user) {
+export async function createStaffLoginOtpChallenge(user, loginAttemptKey) {
+  const normalizedAttemptKey = normalizeLoginAttemptKey(loginAttemptKey);
+  const loginAttemptKeyHash = hashLoginAttemptKey(normalizedAttemptKey);
   const challengeId = randomBytes(32).toString('base64url');
   const now = new Date();
   const expiresAt = new Date(now.getTime() + OTP_CHALLENGE_TTL_SECONDS * 1000);
@@ -386,6 +390,101 @@ export async function createStaffLoginOtpChallenge(user) {
     widget = getStaffWidgetConfiguration(user.mobile);
   }
 
+  if (loginAttemptKeyHash) {
+    const existing = await PatientOtpChallenge.findOne({
+      loginAttemptKeyHash,
+      userId: user._id,
+      purpose: 'staff-login',
+      status: 'pending',
+      expiresAt: { $gt: now },
+    });
+    if (existing?.challengeId) {
+      return {
+        requiresOtp: true,
+        otpMode: existing.otpMode,
+        challengeId: existing.challengeId,
+        expiresInSeconds: Math.max(0, Math.ceil((existing.expiresAt.getTime() - now.getTime()) / 1000)),
+        resendAfterSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+        ...(existing.otpMode === 'msg91' ? { widget } : {}),
+      };
+    }
+    if (existing) {
+      await PatientOtpChallenge.updateOne(
+        { _id: existing._id, status: 'pending' },
+        { $set: { status: 'used', consumedAt: now } },
+      );
+    }
+    await PatientOtpChallenge.updateMany(
+      {
+        loginAttemptKeyHash,
+        userId: user._id,
+        purpose: 'staff-login',
+        status: 'pending',
+        expiresAt: { $lte: now },
+      },
+      { $set: { status: 'used', consumedAt: now } },
+    );
+    let challenge;
+    try {
+      challenge = await PatientOtpChallenge.create({
+        challengeId,
+        challengeHash: hashPatientOtpChallenge(challengeId),
+        loginAttemptKeyHash,
+        userId: user._id,
+        expiresAt,
+        purpose: 'staff-login',
+        otpMode,
+        staffRole: user.role,
+      });
+    } catch (error) {
+      if (error?.code !== 11000) throw error;
+      challenge = await PatientOtpChallenge.findOne({
+        loginAttemptKeyHash,
+        userId: user._id,
+        purpose: 'staff-login',
+        status: 'pending',
+        expiresAt: { $gt: now },
+      });
+      if (!challenge) {
+        challenge = await PatientOtpChallenge.findOneAndUpdate(
+          {
+            loginAttemptKeyHash,
+            userId: user._id,
+            purpose: 'staff-login',
+          },
+          {
+            $set: {
+              challengeId,
+              challengeHash: hashPatientOtpChallenge(challengeId),
+              expiresAt,
+              status: 'pending',
+              otpMode,
+              staffRole: user.role,
+              verificationAttempts: 0,
+              resendCount: 0,
+              initialSendCount: 0,
+              initialSendAt: null,
+              lastResentAt: null,
+              consumedAt: null,
+            },
+          },
+          { sort: { createdAt: -1 }, returnDocument: 'after' },
+        );
+      }
+    }
+    if (!challenge?.challengeId) {
+      throw new HttpError(409, 'A verification session was superseded. Sign in again to continue.', undefined, 'OTP_ALREADY_USED');
+    }
+    return {
+      requiresOtp: true,
+      otpMode: challenge.otpMode,
+      challengeId: challenge.challengeId,
+      expiresInSeconds: Math.max(0, Math.ceil((challenge.expiresAt.getTime() - now.getTime()) / 1000)),
+      resendAfterSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+      ...(challenge.otpMode === 'msg91' ? { widget } : {}),
+    };
+  }
+
   await PatientOtpChallenge.create({
     userId: user._id,
     challengeHash: hashPatientOtpChallenge(challengeId),
@@ -393,6 +492,7 @@ export async function createStaffLoginOtpChallenge(user) {
     purpose: 'staff-login',
     otpMode,
     staffRole: user.role,
+    challengeId,
   });
 
   return {

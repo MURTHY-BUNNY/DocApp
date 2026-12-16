@@ -15,7 +15,7 @@ import PatientOtpChallenge from '../models/PatientOtpChallenge.js';
 import AdminAuditLog from '../models/AdminAuditLog.js';
 import Specialization from '../models/Specialization.js';
 import User from '../models/User.js';
-import { doesVerifiedMobileMatch, hashPatientOtpChallenge } from '../services/patientOtpService.js';
+import { doesVerifiedMobileMatch, hashLoginAttemptKey, hashPatientOtpChallenge } from '../services/patientOtpService.js';
 import { signAccessToken } from '../utils/jwt.js';
 
 const createdUserIds = [];
@@ -69,10 +69,10 @@ async function postSignup(data) {
   return { status: response.status, body: await response.json() };
 }
 
-async function postLogin(data, route = 'login') {
+async function postLogin(data, route = 'login', headers = {}) {
   const response = await fetch(`${baseUrl}/api/auth/${route}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(data),
   });
   return {
@@ -573,6 +573,41 @@ test('active patient credentials create a challenge but do not issue a JWT', asy
     assert.equal(result.body.token, undefined);
     assert.equal(result.cookie, null);
   }
+});
+
+test('duplicate patient login and OTP-send authorization create one challenge and send lease', async () => {
+  const { data } = await createRegisteredUser('patient');
+  const loginAttemptKey = 'B'.repeat(43);
+  const payload = { role: 'patient', identifier: data.email, password: data.password };
+  const headers = { 'X-DocCare-Login-Attempt': loginAttemptKey };
+
+  const [first, duplicate] = await Promise.all([
+    postLogin(payload, 'signin', headers),
+    postLogin(payload, 'signin', headers),
+  ]);
+  assert.equal(first.status, 200);
+  assert.equal(duplicate.status, 200);
+  assert.equal(first.body.challengeId, duplicate.body.challengeId);
+  assert.match(first.body.challengeId, /^[A-Za-z0-9_-]{43}$/);
+
+  const firstSend = await postOtp({
+    challengeId: first.body.challengeId,
+    purpose: 'login',
+  }, 'authorize-login-otp-send');
+  const duplicateSend = await postOtp({
+    challengeId: first.body.challengeId,
+    purpose: 'login',
+  }, 'authorize-login-otp-send');
+  assert.equal(firstSend.status, 200);
+  assert.equal(firstSend.body.sendAuthorized, true);
+  assert.equal(duplicateSend.status, 200);
+  assert.equal(duplicateSend.body.sendAuthorized, false);
+
+  const challenges = await PatientOtpChallenge.countDocuments({
+    loginAttemptKeyHash: hashLoginAttemptKey(loginAttemptKey),
+    purpose: 'login',
+  });
+  assert.equal(challenges, 1);
 });
 
 test('development test OTP works only for the designated patient account', async () => {

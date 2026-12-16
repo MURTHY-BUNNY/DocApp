@@ -14,6 +14,13 @@ const PROFILE_FIELDS = [
   'availability',
 ];
 
+export function doctorPhotoUrl(profile) {
+  if (profile.profilePhotoFileId) {
+    return `/api/doctors/photo/${profile._id.toString()}`;
+  }
+  return profile.profileImage || null;
+}
+
 function timeToMinutes(value) {
   const [hours, minutes] = value.split(':').map(Number);
   return hours * 60 + minutes;
@@ -73,7 +80,7 @@ function toProfileDto(profile, user) {
     experience: user.experience,
     consultationFee: profile.consultationFee,
     about: profile.about || '',
-    profileImage: profile.profileImage || null,
+    profileImage: doctorPhotoUrl(profile),
     languages: profile.languages || [],
     clinicAddress: profile.clinicAddress || '',
     consultationType: profile.consultationType || null,
@@ -88,7 +95,11 @@ function directoryPipeline(filters, { page, limit }) {
     'user.accountStatus': { $in: ['active', null] },
   };
   const profileMatch = {
-    consultationFee: { $exists: true, $ne: null, $gte: 0 },
+    $or: [
+      { consultationFee: { $exists: true, $ne: null, $gte: 0 } },
+      { consultationFee: { $exists: false } },
+      { consultationFee: null },
+    ],
   };
 
   if (filters.search) {
@@ -150,7 +161,13 @@ function directoryPipeline(filters, { page, limit }) {
               experience: '$user.experience',
               consultationFee: 1,
               about: { $ifNull: ['$about', ''] },
-              profileImage: { $ifNull: ['$profileImage', null] },
+              profileImage: {
+                $cond: [
+                  { $ne: [{ $ifNull: ['$profilePhotoFileId', null] }, null] },
+                  { $concat: ['/api/doctors/photo/', { $toString: '$_id' }] },
+                  { $ifNull: ['$profileImage', null] },
+                ],
+              },
               languages: { $ifNull: ['$languages', []] },
               clinicAddress: { $ifNull: ['$clinicAddress', ''] },
               consultationType: { $ifNull: ['$consultationType', null] },
@@ -167,7 +184,6 @@ const publicDoctorMatch = {
   'user.role': 'doctor',
   'user.approvalStatus': 'approved',
   'user.accountStatus': { $in: ['active', null] },
-  consultationFee: { $exists: true, $ne: null, $gte: 0 },
 };
 
 function publicDoctorPipeline(profileMatch) {
@@ -193,7 +209,13 @@ function publicDoctorPipeline(profileMatch) {
         experience: '$user.experience',
         consultationFee: 1,
         about: { $ifNull: ['$about', ''] },
-        profileImage: { $ifNull: ['$profileImage', null] },
+        profileImage: {
+          $cond: [
+            { $ne: [{ $ifNull: ['$profilePhotoFileId', null] }, null] },
+            { $concat: ['/api/doctors/photo/', { $toString: '$_id' }] },
+            { $ifNull: ['$profileImage', null] },
+          ],
+        },
         languages: { $ifNull: ['$languages', []] },
         clinicAddress: { $ifNull: ['$clinicAddress', ''] },
         consultationType: { $ifNull: ['$consultationType', null] },
